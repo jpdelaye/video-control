@@ -19,6 +19,8 @@
         <h1>BRUNO<span>TV CONTROL</span></h1>
       </div>
 
+      <div id="account-bar"></div>
+
       <div class="panel-body">
         <div style="margin-bottom: 24px;">
           <h3
@@ -352,6 +354,7 @@
     </div>
   </div>
 
+  <script src="account.js"></script>
   <script>
     function customConfirm(title, message) {
       return new Promise((resolve) => {
@@ -509,7 +512,7 @@
     let currentVideoState = { id: '', title: '', thumbnail: '' };
 
     // Remote channel communication
-    let channel = new BroadcastChannel('youtube_remote_control');
+    let channel = null; // se crea en setupBroadcastChannel() con el canal del player activo
 
     // Invidious API instance list for YouTube Search
     const INVIDIOUS_INSTANCES = [
@@ -564,6 +567,11 @@
 
     // Initialize Page
     window.addEventListener('DOMContentLoaded', async () => {
+      await Account.ready;
+      activeQueue = JSON.parse(localStorage.getItem('yt_active_queue')) || [];
+      currentQueueIndex = parseInt(localStorage.getItem('yt_queue_index'));
+      if (isNaN(currentQueueIndex)) currentQueueIndex = -1;
+
       renderPresets();
 
       // Load custom playlists from MySQL
@@ -594,7 +602,7 @@
 
       // Load current video state from server (if any) to prevent overwriting with empty values
       try {
-        const stateRes = await fetch(`${API_URL}?action=get_state`, { cache: 'no-store' });
+        const stateRes = await fetch(`${Account.apiUrl('get_state')}`, { cache: 'no-store' });
         const stateData = await stateRes.json();
         if (stateData.success && stateData.state && stateData.state.video_id) {
           currentVideoState = {
@@ -617,7 +625,7 @@
           console.warn('BroadcastChannel postMessage failed:', e);
         }
       }
-      localStorage.setItem('yt_remote_command', JSON.stringify({
+      localStorage.setItem(Account.localKey('yt_remote_command'), JSON.stringify({
         type: type,
         payload: payload,
         _timestamp: Date.now()
@@ -636,7 +644,7 @@
       }
 
       const commandId = Date.now();
-      fetch(`${API_URL}?action=set_state`, {
+      fetch(Account.apiUrl('set_state'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -723,7 +731,7 @@
     function setupBroadcastChannel() {
       // 1. BroadcastChannel setup
       try {
-        channel = new BroadcastChannel('youtube_remote_control');
+        channel = new BroadcastChannel(Account.channelName);
         channel.onmessage = function (event) {
           const { type, payload } = event.data;
 
@@ -752,7 +760,7 @@
 
       // 2. Storage event fallback (for file:// protocol)
       window.addEventListener('storage', (event) => {
-        if (event.key === 'yt_remote_status' && event.newValue) {
+        if (event.key === Account.localKey('yt_remote_status') && event.newValue) {
           try {
             const status = JSON.parse(event.newValue);
             handlePlayerStatusUpdate(
@@ -775,12 +783,12 @@
         try {
           // Add cache-buster to prevent aggressive browser caching on iOS
           const cacheBuster = Date.now();
-          const res = await fetch(`${API_URL}?action=get_state&_cb=${cacheBuster}`, { cache: 'no-store' });
+          const res = await fetch(`${Account.apiUrl('get_state')}&_cb=${cacheBuster}`, { cache: 'no-store' });
           const data = await res.json();
           
           const dbg = document.getElementById('debug-ping');
           if (dbg) {
-            dbg.textContent = data.state ? `[ping: ${data.state.ping_age}s]` : '[ping: N/A]';
+            dbg.textContent = (data.state && data.state.ping_age !== null) ? `[ping: ${data.state.ping_age}s]` : '[ping: N/A]';
           }
 
           // If the player sent a status update to the server in the last 15 seconds, it's alive
@@ -815,7 +823,7 @@
     function setupEventListeners() {
       // Open Player Page in New Tab
       btnOpenPlayer.addEventListener('click', () => {
-        window.open('player.html', '_blank');
+        window.open(Account.playerUrl(), '_blank');
       });
 
       // Play / Pause Action
@@ -1196,7 +1204,7 @@
       if (!playerConnected && !sessionStorage.getItem('player_prompt_dismissed')) {
         const wantsToOpen = await customConfirm('Abrir Reproductor', '¿Deseas abrir el reproductor de video en este dispositivo?\n\n(Selecciona "No" si el reproductor ya está abierto en otra pantalla)');
         if (wantsToOpen) {
-          window.open('player.html', '_blank');
+          window.open(Account.playerUrl(), '_blank');
         }
         sessionStorage.setItem('player_prompt_dismissed', 'true');
       }

@@ -119,6 +119,34 @@
 
     // Server polling state
     const API_URL = 'api.php';
+
+    // ── Clave del player (viene en el enlace player.html?k=... que da el panel) ──
+    // Se guarda para que la app instalada (PWA) siga funcionando sin la clave en la URL.
+    const PLAYER_KEY = (() => {
+      const fromUrl = new URLSearchParams(location.search).get('k');
+      if (fromUrl) {
+        try { localStorage.setItem('bt_player_key', fromUrl); } catch (e) { }
+        return fromUrl;
+      }
+      try { return localStorage.getItem('bt_player_key') || ''; } catch (e) { return ''; }
+    })();
+    const PLAYER_API = `${API_URL}?k=${encodeURIComponent(PLAYER_KEY)}&action=`;
+
+    // Sin clave válida: explicar cómo vincular esta pantalla
+    function showUnlinkedMessage(text) {
+      const ov = document.getElementById('connect-overlay');
+      if (!ov) return;
+      ov.style.cursor = 'default';
+      ov.innerHTML = `<div style="max-width:420px;text-align:center;padding:24px;color:#fff;font-family:inherit">
+        <i class="fa-solid fa-link-slash" style="font-size:2.4rem;color:#ff0055;margin-bottom:16px"></i>
+        <h2 style="font-size:1.2rem;margin:0 0 10px">Pantalla sin vincular</h2>
+        <p style="font-size:0.9rem;color:rgba(255,255,255,0.6);margin:0">${text}</p></div>`;
+      ov.addEventListener('click', e => e.stopImmediatePropagation(), true);
+    }
+    if (!PLAYER_KEY) {
+      document.addEventListener('DOMContentLoaded', () => showUnlinkedMessage(
+        'Entra al panel de control con tu cuenta, elige el player y usa “Copiar enlace del visor”. Abre ese enlace en esta pantalla.'));
+    }
     let lastCommandId = 0;       // track last executed command to avoid re-running
     let pollingInterval = null;
 
@@ -267,7 +295,7 @@
     function initializeBroadcastChannel() {
       // 1. Try BroadcastChannel
       try {
-        channel = new BroadcastChannel('youtube_remote_control');
+        channel = new BroadcastChannel(`youtube_remote_control:${PLAYER_KEY}`);
         channel.onmessage = function (event) {
           const { type, payload } = event.data;
           handleIncomingCommand(type, payload);
@@ -278,7 +306,7 @@
 
       // 2. Storage Event Listener (Fallback / Dual Sync for file:// protocol)
       window.addEventListener('storage', (event) => {
-        if (event.key === 'yt_remote_command' && event.newValue) {
+        if (event.key === `yt_remote_command:${PLAYER_KEY}` && event.newValue) {
           try {
             const cmd = JSON.parse(event.newValue);
             handleIncomingCommand(cmd.type, cmd.payload);
@@ -296,7 +324,7 @@
       if (pollingInterval) return; // already running
       pollingInterval = setInterval(async () => {
         try {
-          const res = await fetch(`${API_URL}?action=get_state`, { cache: 'no-store' });
+          const res = await fetch(`${PLAYER_API}get_state`, { cache: 'no-store' });
           const data = await res.json();
           if (!data.success || !data.state) return;
 
@@ -365,9 +393,17 @@
     const coTitle = document.getElementById('co-title');
 
     // Pre-fetch state to show current video thumbnail on overlay
-    fetch(`${API_URL}?action=get_state`, { cache: 'no-store' })
+    fetch(`${PLAYER_API}get_state`, { cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
+        if (PLAYER_KEY && data.error === 'invalid_player_key') {
+          try { localStorage.removeItem('bt_player_key'); } catch (e) { }
+          showUnlinkedMessage('Este enlace ya no es válido. Copia el enlace nuevo del visor desde el panel de control.');
+          return;
+        }
+        if (data.success && data.state && data.state.player_name) {
+          document.title = `${data.state.player_name} · Bruno TV`;
+        }
         if (data.success && data.state && data.state.video_id) {
           coThumb.src = data.state.thumbnail || `https://img.youtube.com/vi/${data.state.video_id}/hqdefault.jpg`;
           coThumb.style.display = 'block';
@@ -400,7 +436,7 @@
 
       // 2. Immediately fetch current state and play — no waiting for first poll tick
       try {
-        const res = await fetch(`${API_URL}?action=get_state`, { cache: 'no-store' });
+        const res = await fetch(`${PLAYER_API}get_state`, { cache: 'no-store' });
         const data = await res.json();
         if (data.success && data.state && data.state.video_id) {
           const s = data.state;
@@ -559,7 +595,7 @@
       };
 
       // Send to server (multi-device sync)
-      fetch(`${API_URL}?action=player_status`, {
+      fetch(`${PLAYER_API}player_status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'player_status', status: statusData })
@@ -577,7 +613,7 @@
 
       // Send via localStorage (fallback / dual sync)
       try {
-        localStorage.setItem('yt_remote_status', JSON.stringify({
+        localStorage.setItem(`yt_remote_status:${PLAYER_KEY}`, JSON.stringify({
           ...statusData,
           _timestamp: Date.now() // Force storage event to fire in other tabs
         }));
