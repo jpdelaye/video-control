@@ -135,6 +135,65 @@ function ensureTables(mysqli $db): void {
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     ");
+
+    // Marca de agua (PNG) por player
+    $wmColumns = [
+        'wm_file'     => "VARCHAR(80) NOT NULL DEFAULT ''",
+        'wm_enabled'  => "TINYINT(1) NOT NULL DEFAULT 0",
+        'wm_position' => "VARCHAR(12) NOT NULL DEFAULT 'top-right'",
+        'wm_size'     => "TINYINT UNSIGNED NOT NULL DEFAULT 15",
+        'wm_opacity'  => "TINYINT UNSIGNED NOT NULL DEFAULT 80",
+    ];
+    foreach ($wmColumns as $col => $def) {
+        if (!columnExists($db, 'players', $col)) {
+            $db->query("ALTER TABLE players ADD COLUMN `$col` $def");
+        }
+    }
+}
+
+// ── Marca de agua ────────────────────────────────────
+const WM_DIR       = __DIR__ . '/uploads/watermarks';
+const WM_URL       = 'uploads/watermarks';
+const WM_MAX_BYTES = 3 * 1024 * 1024;
+const WM_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center'];
+
+function watermarkDir(): string {
+    if (!is_dir(WM_DIR)) {
+        @mkdir(WM_DIR, 0755, true);
+    }
+    // Nunca ejecutar scripts en la carpeta de subidas
+    $ht = dirname(WM_DIR) . '/.htaccess';
+    if (!file_exists($ht)) {
+        @file_put_contents($ht, "Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar|php[0-9])$\">\n  Require all denied\n</FilesMatch>\n");
+    }
+    return WM_DIR;
+}
+
+function deleteWatermarkFile(string $file): void {
+    if ($file !== '' && preg_match('/^[a-f0-9]{24}\.png$/', $file)) {
+        @unlink(WM_DIR . '/' . $file);
+    }
+}
+
+function watermarkInfo(array $row): array {
+    $file = $row['wm_file'] ?? '';
+    return [
+        'enabled'  => (bool)($row['wm_enabled'] ?? 0),
+        'url'      => $file !== '' ? WM_URL . '/' . $file : '',
+        'position' => in_array($row['wm_position'] ?? '', WM_POSITIONS, true) ? $row['wm_position'] : 'top-right',
+        'size'     => (int)($row['wm_size'] ?? 15),
+        'opacity'  => (int)($row['wm_opacity'] ?? 80),
+    ];
+}
+
+/** Player del usuario con sesión (nunca por ?k=, la TV no puede cambiar la marca). */
+function ownedPlayer(mysqli $db, int $uid, int $pid): array {
+    $stmt = $db->prepare("SELECT * FROM players WHERE id = ? AND user_id = ?");
+    $stmt->bind_param('ii', $pid, $uid);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    if (!$row) respond(['error' => 'player_not_found', 'message' => 'Player no encontrado'], 404);
+    return $row;
 }
 
 // ── Auth helpers ─────────────────────────────────────
@@ -239,7 +298,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // Acciones que modifican datos solo por POST
 $postOnly = ['register', 'login', 'logout', 'create_player', 'rename_player', 'delete_player',
              'reset_player_key', 'create_playlist', 'delete_playlist', 'add_video', 'remove_video',
-             'set_state', 'player_status'];
+             'set_state', 'player_status', 'upload_watermark', 'set_watermark', 'delete_watermark'];
 if (in_array($action, $postOnly, true) && $_SERVER['REQUEST_METHOD'] !== 'POST') {
     respond(['error' => 'Method not allowed'], 405);
 }
@@ -341,6 +400,11 @@ switch ($action) {
     case 'delete_player':
         $uid = requireUser();
         $pid = intval($requestBody['player_id'] ?? 0);
+        $stmt = $db->prepare("SELECT wm_file FROM players WHERE id = ? AND user_id = ?");
+        $stmt->bind_param('ii', $pid, $uid);
+        $stmt->execute();
+        $old = $stmt->get_result()->fetch_assoc();
+        if ($old) deleteWatermarkFile($old['wm_file']);
         $stmt = $db->prepare("DELETE FROM players WHERE id = ? AND user_id = ?");
         $stmt->bind_param('ii', $pid, $uid);
         $stmt->execute();
@@ -511,7 +575,77 @@ switch ($action) {
             'command_id'  => (int)$row['command_id'],
             'status_json' => $row['status_json'],
             'ping_age'    => $row['ping_age'] === null ? null : (int)$row['ping_age'],
+            'watermark'   => watermarkInfo($row),
         ]]);
+
+    // ══ Marca de agua (PNG sobre el video) ════════════
+
+    // Subida multipart: campo "file" + player_id
+    case 'upload_watermark':
+        $uid = requireUser();
+        $row = ownedPlayer($db, $uid, intval($_POST['player_id'] ?? $_GET['player_id'] ?? 0));
+        $f = $_FILES['file'] ?? null;
+        if (!$f || $f['error'] !== UPLOAD_ERR_OK) {
+            $tooBig = $f && in_array($f['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true);
+            respond(['error' => $tooBig ? 'La imagen es demasiado grande' : 'No llegó ningún archivo'], 400);
+        }
+        if ($f['size'] > WM_MAX_BYTES) respond(['error' => 'La imagen no puede pasar de 3 MB'], 400);
+        $info = @getimagesize($f['tmp_name']);
+        if (!$info || $info[2] !== IMAGETYPE_PNG) respond(['error' => 'El archivo debe ser una imagen PNG'], 400);
+        if ($info[0] > 5000 || $info[1] > 5000) respond(['error' => 'La imagen es demasiado grande (máx. 5000 px)'], 400);
+
+        $dir  = watermarkDir();
+        $file = bin2hex(random_bytes(12)) . '.png';
+        $dest = $dir . '/' . $file;
+        $saved = false;
+        // Re-codificar con GD (conserva transparencia y descarta cualquier dato extra del archivo)
+        if (function_exists('imagecreatefrompng')) {
+            $img = @imagecreatefrompng($f['tmp_name']);
+            if ($img) {
+                imagealphablending($img, false);
+                imagesavealpha($img, true);
+                $saved = imagepng($img, $dest, 6);
+                imagedestroy($img);
+            }
+        }
+        if (!$saved) $saved = move_uploaded_file($f['tmp_name'], $dest);
+        if (!$saved) respond(['error' => 'No se pudo guardar la imagen en el servidor'], 500);
+        @chmod($dest, 0644);
+
+        deleteWatermarkFile($row['wm_file']);
+        $stmt = $db->prepare("UPDATE players SET wm_file = ?, wm_enabled = 1 WHERE id = ?");
+        $pid = (int)$row['id'];
+        $stmt->bind_param('si', $file, $pid);
+        $stmt->execute();
+        $row['wm_file'] = $file;
+        $row['wm_enabled'] = 1;
+        respond(['success' => true, 'watermark' => watermarkInfo($row)]);
+
+    case 'set_watermark':
+        $uid = requireUser();
+        $row = ownedPlayer($db, $uid, intval($requestBody['player_id'] ?? 0));
+        $enabled  = !empty($requestBody['enabled']) ? 1 : 0;
+        $position = in_array($requestBody['position'] ?? '', WM_POSITIONS, true) ? $requestBody['position'] : 'top-right';
+        $size     = max(3, min(60, intval($requestBody['size'] ?? 15)));
+        $opacity  = max(5, min(100, intval($requestBody['opacity'] ?? 80)));
+        $pid = (int)$row['id'];
+        $stmt = $db->prepare("UPDATE players SET wm_enabled = ?, wm_position = ?, wm_size = ?, wm_opacity = ? WHERE id = ?");
+        $stmt->bind_param('isiii', $enabled, $position, $size, $opacity, $pid);
+        $stmt->execute();
+        $row = array_merge($row, ['wm_enabled' => $enabled, 'wm_position' => $position, 'wm_size' => $size, 'wm_opacity' => $opacity]);
+        respond(['success' => true, 'watermark' => watermarkInfo($row)]);
+
+    case 'delete_watermark':
+        $uid = requireUser();
+        $row = ownedPlayer($db, $uid, intval($requestBody['player_id'] ?? 0));
+        deleteWatermarkFile($row['wm_file']);
+        $pid = (int)$row['id'];
+        $stmt = $db->prepare("UPDATE players SET wm_file = '', wm_enabled = 0 WHERE id = ?");
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row['wm_file'] = '';
+        $row['wm_enabled'] = 0;
+        respond(['success' => true, 'watermark' => watermarkInfo($row)]);
 
     // ══ Búsqueda en YouTube (requiere sesión o clave de visor) ══
 

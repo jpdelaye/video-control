@@ -81,6 +81,7 @@
       </div>
       <div class="account-menu" id="acc-menu" hidden>
         <button class="btn account-mini" id="acc-copy"><i class="fa-solid fa-link"></i> Copiar enlace del visor</button>
+        <button class="btn account-mini" id="acc-watermark"><i class="fa-solid fa-stamp"></i> Marca de agua</button>
         <button class="btn account-mini" id="acc-rename"><i class="fa-solid fa-pen"></i> Renombrar</button>
         <button class="btn account-mini" id="acc-reset"><i class="fa-solid fa-key"></i> Nuevo enlace</button>
         <button class="btn account-mini btn-danger" id="acc-delete"><i class="fa-solid fa-trash"></i> Eliminar</button>
@@ -122,6 +123,11 @@
       menu.hidden = true;
     };
 
+    bar.querySelector('#acc-watermark').onclick = () => {
+      menu.hidden = true;
+      openWatermark();
+    };
+
     bar.querySelector('#acc-rename').onclick = async () => {
       if (!Account.player) return;
       const name = prompt('Nuevo nombre del player', Account.player.name);
@@ -144,6 +150,181 @@
       localStorage.removeItem(selectedKey());
       location.reload();
     };
+  }
+
+  // ── Marca de agua (PNG sobre el video del player activo) ──
+  const WM_POS = [
+    ['top-left', '↖'], null, ['top-right', '↗'],
+    null, ['center', '•'], null,
+    ['bottom-left', '↙'], null, ['bottom-right', '↘'],
+  ];
+  let wmModal = null;
+  let wm = null;
+  let wmSaveTimer = null;
+  let wmThumb = '';
+
+  function wmEls() {
+    const q = (sel) => wmModal.querySelector(sel);
+    return {
+      preview: q('.wm-preview'), img: q('.wm-preview .watermark'), empty: q('.wm-empty'),
+      file: q('#wm-file'), enabled: q('#wm-enabled'), size: q('#wm-size'), sizeVal: q('#wm-size-val'),
+      opacity: q('#wm-opacity'), opacityVal: q('#wm-opacity-val'), status: q('.wm-status'),
+      remove: q('#wm-remove'), controls: q('.wm-controls'),
+    };
+  }
+
+  function buildWatermarkModal() {
+    wmModal = document.createElement('div');
+    wmModal.className = 'wm-modal';
+    wmModal.hidden = true;
+    wmModal.innerHTML = `
+      <div class="wm-card" role="dialog" aria-label="Marca de agua">
+        <h3><i class="fa-solid fa-stamp"></i> Marca de agua</h3>
+        <p class="wm-sub" id="wm-player-name"></p>
+        <div class="wm-preview">
+          <img class="watermark" alt="" hidden>
+          <div class="wm-empty">Sube un PNG (mejor con fondo transparente) para mostrarlo sobre el video.</div>
+        </div>
+        <div class="wm-row">
+          <label class="btn account-mini" style="cursor:pointer;">
+            <i class="fa-solid fa-upload"></i> <span id="wm-file-label">Subir PNG</span>
+            <input type="file" id="wm-file" accept="image/png" hidden>
+          </label>
+          <button class="btn account-mini btn-danger" id="wm-remove"><i class="fa-solid fa-trash"></i> Quitar imagen</button>
+        </div>
+        <div class="wm-controls">
+          <div class="wm-row" style="margin-bottom:10px;">
+            <label for="wm-enabled">Mostrar</label>
+            <input type="checkbox" id="wm-enabled">
+            <span class="wm-sub" style="margin:0;">en el player</span>
+          </div>
+          <div class="wm-row" style="margin-bottom:10px;">
+            <label>Posición</label>
+            <div class="wm-positions">${WM_POS.map(p => p
+              ? `<button type="button" data-pos="${p[0]}" title="${p[0]}">${p[1]}</button>`
+              : '<span></span>').join('')}</div>
+          </div>
+          <div class="wm-row" style="margin-bottom:10px;">
+            <label for="wm-size">Tamaño</label>
+            <input type="range" id="wm-size" min="3" max="60" step="1">
+            <span class="wm-val" id="wm-size-val"></span>
+          </div>
+          <div class="wm-row">
+            <label for="wm-opacity">Opacidad</label>
+            <input type="range" id="wm-opacity" min="5" max="100" step="5">
+            <span class="wm-val" id="wm-opacity-val"></span>
+          </div>
+        </div>
+        <div class="wm-actions">
+          <span class="wm-status"></span>
+          <button class="btn btn-primary account-mini" id="wm-close">Listo</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wmModal);
+
+    const e = wmEls();
+    wmModal.addEventListener('click', (ev) => { if (ev.target === wmModal) closeWatermark(); });
+    wmModal.querySelector('#wm-close').onclick = closeWatermark;
+    e.enabled.onchange = () => { wm.enabled = e.enabled.checked; renderWatermark(); queueSave(); };
+    e.size.oninput = () => { wm.size = +e.size.value; renderWatermark(); queueSave(); };
+    e.opacity.oninput = () => { wm.opacity = +e.opacity.value; renderWatermark(); queueSave(); };
+    wmModal.querySelectorAll('[data-pos]').forEach(b => {
+      b.onclick = () => { wm.position = b.dataset.pos; renderWatermark(); queueSave(); };
+    });
+    e.file.onchange = () => { if (e.file.files[0]) uploadWatermark(e.file.files[0]); e.file.value = ''; };
+    e.remove.onclick = async () => {
+      if (!confirm('¿Quitar la marca de agua de este player?')) return;
+      setStatus('Quitando…');
+      const r = await post('delete_watermark', { player_id: Account.player.id });
+      if (r.success) { wm = r.watermark; renderWatermark(); setStatus('Imagen quitada'); }
+      else setStatus(r.error || 'No se pudo quitar', true);
+    };
+  }
+
+  function setStatus(text, isError = false) {
+    const st = wmEls().status;
+    st.textContent = text;
+    st.classList.toggle('error', isError);
+  }
+
+  function renderWatermark() {
+    const e = wmEls();
+    const has = !!wm.url;
+    e.preview.style.backgroundImage = wmThumb ? `url("${wmThumb}")` : '';
+    e.empty.hidden = has;
+    e.img.hidden = !has || !wm.enabled;
+    if (has && e.img.getAttribute('src') !== wm.url) e.img.src = wm.url;
+    e.img.className = `watermark wm-${wm.position}`;
+    e.img.style.width = `${wm.size}%`;
+    e.img.style.opacity = wm.opacity / 100;
+    e.controls.style.opacity = has ? '' : '0.4';
+    e.controls.style.pointerEvents = has ? '' : 'none';
+    e.remove.hidden = !has;
+    wmModal.querySelector('#wm-file-label').textContent = has ? 'Cambiar PNG' : 'Subir PNG';
+    e.enabled.checked = wm.enabled;
+    e.size.value = wm.size;
+    e.sizeVal.textContent = `${wm.size}%`;
+    e.opacity.value = wm.opacity;
+    e.opacityVal.textContent = `${wm.opacity}%`;
+    wmModal.querySelectorAll('[data-pos]').forEach(b => b.classList.toggle('active', b.dataset.pos === wm.position));
+  }
+
+  function queueSave() {
+    clearTimeout(wmSaveTimer);
+    setStatus('Guardando…');
+    wmSaveTimer = setTimeout(async () => {
+      const r = await post('set_watermark', {
+        player_id: Account.player.id, enabled: wm.enabled, position: wm.position, size: wm.size, opacity: wm.opacity
+      });
+      setStatus(r.success ? 'Guardado. El player se actualiza en unos segundos.' : (r.error || 'No se pudo guardar'), !r.success);
+    }, 400);
+  }
+
+  async function uploadWatermark(file) {
+    if (file.type && file.type !== 'image/png') return setStatus('El archivo debe ser PNG', true);
+    if (file.size > 3 * 1024 * 1024) return setStatus('La imagen no puede pasar de 3 MB', true);
+    setStatus('Subiendo…');
+    const fd = new FormData();
+    fd.append('player_id', Account.player.id);
+    fd.append('file', file);
+    try {
+      const res = await nativeFetch(`${API}?action=upload_watermark`, { method: 'POST', body: fd });
+      const r = await res.json();
+      if (r.success) {
+        wm = r.watermark;
+        renderWatermark();
+        setStatus('Imagen subida y activada.');
+      } else setStatus(r.error || 'No se pudo subir', true);
+    } catch (err) {
+      setStatus('No se pudo subir la imagen', true);
+    }
+  }
+
+  async function openWatermark() {
+    if (!Account.player) return;
+    if (!wmModal) buildWatermarkModal();
+    wmModal.querySelector('#wm-player-name').textContent = `Player: ${Account.player.name}`;
+    setStatus('Cargando…');
+    wm = { enabled: false, url: '', position: 'top-right', size: 15, opacity: 80 };
+    wmThumb = '';
+    renderWatermark();
+    wmModal.hidden = false;
+    try {
+      const res = await nativeFetch(Account.apiUrl('get_state'), { cache: 'no-store' });
+      const r = await res.json();
+      if (r.success && r.state) {
+        if (r.state.watermark) wm = r.state.watermark;
+        if (r.state.video_id) wmThumb = r.state.thumbnail || `https://img.youtube.com/vi/${r.state.video_id}/hqdefault.jpg`;
+      }
+      setStatus('');
+    } catch (err) {
+      setStatus('No se pudo cargar la configuración', true);
+    }
+    renderWatermark();
+  }
+
+  function closeWatermark() {
+    wmModal.hidden = true;
   }
 
   Account.ready = (async () => {

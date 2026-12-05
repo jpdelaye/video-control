@@ -23,6 +23,9 @@
     <div id="yt-player"></div>
   </div>
 
+  <!-- Marca de agua (PNG configurado desde el panel) -->
+  <img id="watermark" class="watermark" alt="" hidden>
+
   <!-- Central HUD Alerts (Apple TV style overlays) -->
   <div class="hud-center-alert" id="center-alert">
     <i class="fa-solid fa-play" id="center-alert-icon"></i>
@@ -322,6 +325,20 @@
       });
     }
 
+    // ── Marca de agua ────────────────────────────────────
+    const watermarkEl = document.getElementById('watermark');
+    function applyWatermark(wm) {
+      if (!wm || !wm.enabled || !wm.url) {
+        watermarkEl.hidden = true;
+        return;
+      }
+      if (watermarkEl.getAttribute('src') !== wm.url) watermarkEl.src = wm.url;
+      watermarkEl.className = `watermark wm-${wm.position || 'top-right'}`;
+      watermarkEl.style.width = `${wm.size || 15}vw`;
+      watermarkEl.style.opacity = (wm.opacity ?? 80) / 100;
+      watermarkEl.hidden = false;
+    }
+
     // ── Server Polling (multi-device sync) ──────────────
     let isFirstPoll = true; // flag for initial connection sync
 
@@ -334,6 +351,7 @@
           if (!data.success || !data.state) return;
 
           const s = data.state;
+          applyWatermark(s.watermark);
 
           // ── Initial connection: always sync current video ─────
           if (isFirstPoll && s.video_id) {
@@ -406,6 +424,7 @@
           showUnlinkedMessage('Este enlace ya no es válido. Copia el enlace nuevo del visor desde el panel de control.');
           return;
         }
+        if (data.success && data.state) applyWatermark(data.state.watermark);
         if (data.success && data.state && data.state.player_name) {
           document.title = `${data.state.player_name} · Bruno TV`;
         }
