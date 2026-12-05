@@ -38,6 +38,7 @@
     const API = 'api.php';
     const codeEl = document.getElementById('code');
     const statusEl = document.getElementById('status');
+    let pollTimer = null;
     document.getElementById('host').textContent = location.host || 'el panel de control';
 
     // Si ya hay una clave guardada, ir directo al player
@@ -49,7 +50,6 @@
       start();
     }
 
-    let pollTimer = null;
     function waiting(text) { statusEl.innerHTML = '<span class="dot"></span>' + text; }
 
     async function start() {
