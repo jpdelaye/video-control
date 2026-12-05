@@ -224,6 +224,16 @@ switch ($action) {
         $volume    = intval($requestBody['volume']    ?? 50);
         $commandId = intval($requestBody['command_id'] ?? 0);
 
+        // If video info is empty, keep the existing values from the database
+        if (!$videoId) {
+            $res_existing = $db->query("SELECT video_id, title, thumbnail FROM player_state WHERE id = 1");
+            if ($res_existing && $row = $res_existing->fetch_assoc()) {
+                $videoId = $row['video_id'];
+                $title = $row['title'];
+                $thumbnail = $row['thumbnail'];
+            }
+        }
+
         $stmt = $db->prepare("
             INSERT INTO player_state
                 (id, command, video_id, title, thumbnail, seek_pct, volume, command_id)

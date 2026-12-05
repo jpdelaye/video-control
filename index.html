@@ -592,16 +592,19 @@
         btnToggleRepeat.classList.add('btn-primary');
       }
 
-      // Load related videos for the currently playing video (if any)
+      // Load current video state from server (if any) to prevent overwriting with empty values
       try {
         const stateRes = await fetch(`${API_URL}?action=get_state`, { cache: 'no-store' });
         const stateData = await stateRes.json();
         if (stateData.success && stateData.state && stateData.state.video_id) {
-          console.log('[Related] Init: found active video:', stateData.state.video_id, stateData.state.title);
-          fetchRelatedVideos(stateData.state.video_id, stateData.state.title);
+          currentVideoState = {
+            id: stateData.state.video_id,
+            title: stateData.state.title || '',
+            thumbnail: stateData.state.thumbnail || ''
+          };
         }
       } catch (e) {
-        console.warn('[Related] Init: could not fetch server state', e);
+        console.warn('[State Init] Could not fetch server state', e);
       }
     });
 
@@ -656,11 +659,17 @@
 
       // Update Now Playing UI state
       if (payload.video && payload.video.id) {
-        activeTitle.textContent = payload.video.title;
-        activeThumb.src = payload.video.thumbnail;
+        if (activeTitle.textContent !== payload.video.title) {
+          activeTitle.textContent = payload.video.title || 'Ningún video en reproducción';
+        }
+        const newThumb = payload.video.thumbnail || `https://img.youtube.com/vi/${payload.video.id}/hqdefault.jpg`;
+        if (activeThumb.getAttribute('src') !== newThumb) {
+          activeThumb.src = newThumb;
+        }
 
         // Fetch related videos when a new video is detected
-        fetchRelatedVideos(payload.video.id, payload.video.title);
+        // Removed to only fetch related videos when play is explicitly clicked
+        // fetchRelatedVideos(payload.video.id, payload.video.title);
 
         // Sync with current queue index if needed
         const qIdx = activeQueue.findIndex(v => v.id === payload.video.id);

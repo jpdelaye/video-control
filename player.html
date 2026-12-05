@@ -237,8 +237,8 @@
       switch (type) {
         case 'LOAD_VIDEO':
           activeVideoData = payload;
-          hudTitle.textContent = payload.title;
-          hudThumbnail.src = payload.thumbnail;
+          hudTitle.textContent = payload.title || 'Video';
+          hudThumbnail.src = payload.thumbnail || `https://img.youtube.com/vi/${payload.id}/hqdefault.jpg`;
           player.loadVideoById(payload.id);
           showHUD();
           break;
