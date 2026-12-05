@@ -80,6 +80,7 @@
         <button class="btn account-mini" id="acc-player-menu" title="Opciones del player"><i class="fa-solid fa-ellipsis"></i></button>
       </div>
       <button class="btn account-mini account-wm-btn" id="acc-watermark" ${Account.player ? '' : 'disabled'}><i class="fa-solid fa-stamp"></i> Marca de agua del player</button>
+      <button class="btn account-mini account-wm-btn" id="acc-pair" ${Account.player ? '' : 'disabled'}><i class="fa-solid fa-tv"></i> Vincular TV con código</button>
       <div class="account-menu" id="acc-menu" hidden>
         <button class="btn account-mini" id="acc-copy"><i class="fa-solid fa-link"></i> Copiar enlace del visor</button>
         <button class="btn account-mini" id="acc-rename"><i class="fa-solid fa-pen"></i> Renombrar</button>
@@ -126,6 +127,15 @@
     bar.querySelector('#acc-watermark').onclick = () => {
       menu.hidden = true;
       openWatermark();
+    };
+
+    bar.querySelector('#acc-pair').onclick = async () => {
+      if (!Account.player) return;
+      const code = prompt(`Escribe el código que aparece en la TV.\nQuedará vinculada al player "${Account.player.name}".`);
+      if (!code || !code.trim()) return;
+      const r = await post('pair_claim', { player_id: Account.player.id, code: code.trim() });
+      if (r.success) alert(`Listo. La TV ya está vinculada a "${r.player.name}" y empezará a reproducir en unos segundos.`);
+      else alert(r.message || r.error || 'No se pudo vincular la TV');
     };
 
     bar.querySelector('#acc-rename').onclick = async () => {
