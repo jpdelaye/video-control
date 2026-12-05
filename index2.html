@@ -623,6 +623,14 @@
     // Initialize Page
     window.addEventListener('DOMContentLoaded', async () => {
       await Account.ready;
+
+      // Las cuentas nuevas no tienen listas predefinidas: se ocultan y se vacían
+      if (!Account.user.show_presets) {
+        PRESETS.length = 0;
+        Object.keys(PRESET_VIDEOS).forEach(k => delete PRESET_VIDEOS[k]);
+        const presetSection = presetPlaylistsContainer.parentElement;
+        if (presetSection) presetSection.style.display = 'none';
+      }
       activeQueue = JSON.parse(localStorage.getItem('yt_active_queue')) || [];
       currentQueueIndex = parseInt(localStorage.getItem('yt_queue_index'));
       if (isNaN(currentQueueIndex)) currentQueueIndex = -1;
@@ -640,6 +648,9 @@
         console.warn('Could not load playlists from server, using empty state.', e);
       }
 
+      if (!PRESET_VIDEOS[currentPlaylist]) {
+        currentPlaylist = Object.keys(customPlaylists)[0] || '';
+      }
       renderCustomPlaylists();
       loadPlaylist(currentPlaylist);
       renderQueue();

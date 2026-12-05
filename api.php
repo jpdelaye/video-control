@@ -79,6 +79,13 @@ function ensureTables(mysqli $db): void {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     ");
 
+    // Listas predefinidas: solo las ven las cuentas que ya existían antes de
+    // este cambio; las cuentas nuevas empiezan sin listas ni cola.
+    if (!columnExists($db, 'users', 'show_presets')) {
+        $db->query("ALTER TABLE users ADD COLUMN show_presets TINYINT(1) NOT NULL DEFAULT 0");
+        $db->query("UPDATE users SET show_presets = 1");
+    }
+
     $db->query("
         CREATE TABLE IF NOT EXISTS playlists (
             id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -208,12 +215,13 @@ function requireUser(): int {
 }
 
 function publicUser(mysqli $db, int $uid): ?array {
-    $stmt = $db->prepare("SELECT id, email, name FROM users WHERE id = ?");
+    $stmt = $db->prepare("SELECT id, email, name, show_presets FROM users WHERE id = ?");
     $stmt->bind_param('i', $uid);
     $stmt->execute();
     $u = $stmt->get_result()->fetch_assoc();
     if (!$u) return null;
-    return ['id' => (int)$u['id'], 'email' => $u['email'], 'name' => $u['name']];
+    return ['id' => (int)$u['id'], 'email' => $u['email'], 'name' => $u['name'],
+            'show_presets' => (bool)$u['show_presets']];
 }
 
 function listPlayers(mysqli $db, int $uid): array {

@@ -78,6 +78,14 @@
         });
         const data = await res.json();
         if (data.success) {
+          // Cuenta nueva: empieza con la cola vacía en este navegador
+          if (mode === 'register') {
+            try {
+              localStorage.removeItem('yt_active_queue');
+              localStorage.removeItem('yt_queue_index');
+              localStorage.setItem('bt_last_user', data.user.id);
+            } catch (err) { }
+          }
           location.replace('index.html');
         } else {
           errorBox.textContent = data.error || 'No se pudo completar';
