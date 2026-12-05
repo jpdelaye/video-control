@@ -79,9 +79,9 @@
         <button class="btn account-mini" id="acc-player-add" title="Nuevo player"><i class="fa-solid fa-plus"></i></button>
         <button class="btn account-mini" id="acc-player-menu" title="Opciones del player"><i class="fa-solid fa-ellipsis"></i></button>
       </div>
+      <button class="btn account-mini account-wm-btn" id="acc-watermark" ${Account.player ? '' : 'disabled'}><i class="fa-solid fa-stamp"></i> Marca de agua del player</button>
       <div class="account-menu" id="acc-menu" hidden>
         <button class="btn account-mini" id="acc-copy"><i class="fa-solid fa-link"></i> Copiar enlace del visor</button>
-        <button class="btn account-mini" id="acc-watermark"><i class="fa-solid fa-stamp"></i> Marca de agua</button>
         <button class="btn account-mini" id="acc-rename"><i class="fa-solid fa-pen"></i> Renombrar</button>
         <button class="btn account-mini" id="acc-reset"><i class="fa-solid fa-key"></i> Nuevo enlace</button>
         <button class="btn account-mini btn-danger" id="acc-delete"><i class="fa-solid fa-trash"></i> Eliminar</button>

@@ -1203,3 +1203,4 @@ input[type="text"]:focus {
 .wm-status { color: var(--text-muted); font-size: 0.75rem; min-height: 1em; }
 .wm-status.error { color: #f87171; }
 .wm-actions { display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.btn.account-wm-btn { justify-content: center; width: 100%; }
