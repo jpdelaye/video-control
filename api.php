@@ -1,12 +1,12 @@
 <?php
 // =====================================================
-// YouTube Remote Controller - API Backend
-// Handles playlist and queue persistence via MySQL
+// Bruno TV Control - API Backend (multiusuario)
+// Usuarios, listas por usuario y varios players por usuario (MySQL)
 // =====================================================
 
 header('Content-Type: application/json');
 header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS');
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -15,32 +15,97 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 // ── Database Configuration ──────────────────────────
-define('DB_HOST', 'localhost');
-define('DB_USER', '');
-define('DB_PASS', '');
-define('DB_NAME', '');
+// Las credenciales viven en config.php (no se sube a git). Ver config.sample.php.
+if (!file_exists(__DIR__ . '/config.php')) {
+    http_response_code(500);
+    echo json_encode(['error' => 'Falta config.php (copia config.sample.php y pon tus datos de MySQL)']);
+    exit;
+}
+require __DIR__ . '/config.php';
 
-// ── Connect ─────────────────────────────────────────
+// ── Session (cookie segura, solo HTTP) ───────────────
+$isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+session_name('brunotv_sid');
+session_set_cookie_params([
+    'lifetime' => 60 * 60 * 24 * 30, // 30 días
+    'path'     => '/',
+    'secure'   => $isHttps,
+    'httponly' => true,
+    'samesite' => 'Lax',
+]);
+session_start();
+
+// ── Helpers ──────────────────────────────────────────
+function respond(array $data, int $status = 200): void {
+    http_response_code($status);
+    echo json_encode($data);
+    exit;
+}
+
 function getDB(): mysqli {
-    $db = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
+    mysqli_report(MYSQLI_REPORT_OFF);
+    $db = @new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
     if ($db->connect_error) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Database connection failed: ' . $db->connect_error]);
-        exit;
+        respond(['error' => 'Database connection failed'], 500);
     }
     $db->set_charset('utf8mb4');
     return $db;
 }
 
-// ── Auto-create tables if they don't exist ──────────
+function columnExists(mysqli $db, string $table, string $column): bool {
+    $res = $db->query("SHOW COLUMNS FROM `$table` LIKE '" . $db->real_escape_string($column) . "'");
+    return $res && $res->num_rows > 0;
+}
+
+function indexExists(mysqli $db, string $table, string $index): bool {
+    $res = $db->query("SHOW INDEX FROM `$table` WHERE Key_name = '" . $db->real_escape_string($index) . "'");
+    return $res && $res->num_rows > 0;
+}
+
+function newPlayerKey(): string {
+    return bin2hex(random_bytes(16));
+}
+
+// ── Auto-create / migrate tables ─────────────────────
 function ensureTables(mysqli $db): void {
+    $db->query("
+        CREATE TABLE IF NOT EXISTS users (
+            id            INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            email         VARCHAR(190) NOT NULL UNIQUE,
+            name          VARCHAR(120) NOT NULL DEFAULT '',
+            password_hash VARCHAR(255) NOT NULL,
+            created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+
+    // Listas predefinidas: solo las ven las cuentas que ya existían antes de
+    // este cambio; las cuentas nuevas empiezan sin listas ni cola.
+    if (!columnExists($db, 'users', 'show_presets')) {
+        $db->query("ALTER TABLE users ADD COLUMN show_presets TINYINT(1) NOT NULL DEFAULT 0");
+        $db->query("UPDATE users SET show_presets = 1");
+    }
+
     $db->query("
         CREATE TABLE IF NOT EXISTS playlists (
             id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            name        VARCHAR(120) NOT NULL UNIQUE,
-            created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+            user_id     INT UNSIGNED NULL,
+            name        VARCHAR(120) NOT NULL,
+            created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_user_name (user_id, name)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     ");
+
+    // Migración: bases antiguas tenían playlists.name UNIQUE y sin user_id
+    if (!columnExists($db, 'playlists', 'user_id')) {
+        $db->query("ALTER TABLE playlists ADD COLUMN user_id INT UNSIGNED NULL AFTER id");
+    }
+    if (indexExists($db, 'playlists', 'name')) {
+        $db->query("ALTER TABLE playlists DROP INDEX `name`");
+    }
+    if (!indexExists($db, 'playlists', 'uniq_user_name')) {
+        $db->query("ALTER TABLE playlists ADD UNIQUE KEY uniq_user_name (user_id, name)");
+    }
 
     $db->query("
         CREATE TABLE IF NOT EXISTS playlist_videos (
@@ -56,10 +121,14 @@ function ensureTables(mysqli $db): void {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     ");
 
-    // Single-row state table for multi-device player sync
+    // Un player (pantalla/TV) por fila; cada usuario puede tener varios.
+    // player_key es el secreto que va en el enlace del visor (player.html?k=...).
     $db->query("
-        CREATE TABLE IF NOT EXISTS player_state (
+        CREATE TABLE IF NOT EXISTS players (
             id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            user_id     INT UNSIGNED NOT NULL,
+            name        VARCHAR(80)  NOT NULL,
+            player_key  CHAR(32)     NOT NULL UNIQUE,
             command     VARCHAR(30)  NOT NULL DEFAULT 'IDLE',
             video_id    VARCHAR(20)  NOT NULL DEFAULT '',
             title       VARCHAR(300) NOT NULL DEFAULT '',
@@ -68,18 +137,156 @@ function ensureTables(mysqli $db): void {
             volume      TINYINT      NOT NULL DEFAULT 50,
             command_id  BIGINT UNSIGNED NOT NULL DEFAULT 0,
             status_json TEXT         NULL,
-            updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            status_at   DATETIME     NULL,
+            created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     ");
 
-    // Ensure column exists for existing DBs safely
-    $colCheck = $db->query("SHOW COLUMNS FROM player_state LIKE 'status_json'");
-    if ($colCheck && $colCheck->num_rows === 0) {
-        $db->query("ALTER TABLE player_state ADD COLUMN status_json TEXT NULL");
+    // Marca de agua (PNG) por player
+    $wmColumns = [
+        'wm_file'     => "VARCHAR(80) NOT NULL DEFAULT ''",
+        'wm_enabled'  => "TINYINT(1) NOT NULL DEFAULT 0",
+        'wm_position' => "VARCHAR(12) NOT NULL DEFAULT 'top-right'",
+        'wm_size'     => "TINYINT UNSIGNED NOT NULL DEFAULT 15",
+        'wm_opacity'  => "TINYINT UNSIGNED NOT NULL DEFAULT 80",
+    ];
+    foreach ($wmColumns as $col => $def) {
+        if (!columnExists($db, 'players', $col)) {
+            $db->query("ALTER TABLE players ADD COLUMN `$col` $def");
+        }
+    }
+}
+
+// ── Marca de agua ────────────────────────────────────
+const WM_DIR       = __DIR__ . '/uploads/watermarks';
+const WM_URL       = 'uploads/watermarks';
+const WM_MAX_BYTES = 3 * 1024 * 1024;
+const WM_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center'];
+
+function watermarkDir(): string {
+    if (!is_dir(WM_DIR)) {
+        @mkdir(WM_DIR, 0755, true);
+    }
+    // Nunca ejecutar scripts en la carpeta de subidas
+    $ht = dirname(WM_DIR) . '/.htaccess';
+    if (!file_exists($ht)) {
+        @file_put_contents($ht, "Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar|php[0-9])$\">\n  Require all denied\n</FilesMatch>\n");
+    }
+    return WM_DIR;
+}
+
+function deleteWatermarkFile(string $file): void {
+    if ($file !== '' && preg_match('/^[a-f0-9]{24}\.png$/', $file)) {
+        @unlink(WM_DIR . '/' . $file);
+    }
+}
+
+function watermarkInfo(array $row): array {
+    $file = $row['wm_file'] ?? '';
+    return [
+        'enabled'  => (bool)($row['wm_enabled'] ?? 0),
+        'url'      => $file !== '' ? WM_URL . '/' . $file : '',
+        'position' => in_array($row['wm_position'] ?? '', WM_POSITIONS, true) ? $row['wm_position'] : 'top-right',
+        'size'     => (int)($row['wm_size'] ?? 15),
+        'opacity'  => (int)($row['wm_opacity'] ?? 80),
+    ];
+}
+
+/** Player del usuario con sesión (nunca por ?k=, la TV no puede cambiar la marca). */
+function ownedPlayer(mysqli $db, int $uid, int $pid): array {
+    $stmt = $db->prepare("SELECT * FROM players WHERE id = ? AND user_id = ?");
+    $stmt->bind_param('ii', $pid, $uid);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    if (!$row) respond(['error' => 'player_not_found', 'message' => 'Player no encontrado'], 404);
+    return $row;
+}
+
+// ── Auth helpers ─────────────────────────────────────
+function currentUserId(): ?int {
+    return isset($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : null;
+}
+
+function requireUser(): int {
+    $uid = currentUserId();
+    if (!$uid) respond(['error' => 'auth_required', 'message' => 'Inicia sesión'], 401);
+    return $uid;
+}
+
+function publicUser(mysqli $db, int $uid): ?array {
+    $stmt = $db->prepare("SELECT id, email, name, show_presets FROM users WHERE id = ?");
+    $stmt->bind_param('i', $uid);
+    $stmt->execute();
+    $u = $stmt->get_result()->fetch_assoc();
+    if (!$u) return null;
+    return ['id' => (int)$u['id'], 'email' => $u['email'], 'name' => $u['name'],
+            'show_presets' => (bool)$u['show_presets']];
+}
+
+function listPlayers(mysqli $db, int $uid): array {
+    $stmt = $db->prepare("SELECT id, name, player_key, TIMESTAMPDIFF(SECOND, status_at, NOW()) AS ping_age
+                          FROM players WHERE user_id = ? ORDER BY created_at ASC, id ASC");
+    $stmt->bind_param('i', $uid);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $out = [];
+    while ($p = $res->fetch_assoc()) {
+        $out[] = [
+            'id'       => (int)$p['id'],
+            'name'     => $p['name'],
+            'key'      => $p['player_key'],
+            'online'   => $p['ping_age'] !== null && (int)$p['ping_age'] < 15,
+        ];
+    }
+    return $out;
+}
+
+function createPlayer(mysqli $db, int $uid, string $name): array {
+    $key = newPlayerKey();
+    $stmt = $db->prepare("INSERT INTO players (user_id, name, player_key) VALUES (?, ?, ?)");
+    $stmt->bind_param('iss', $uid, $name, $key);
+    $stmt->execute();
+    return ['id' => (int)$db->insert_id, 'name' => $name, 'key' => $key, 'online' => false];
+}
+
+/**
+ * Resuelve el player sobre el que actúa la petición:
+ *  - con ?k=CLAVE (el visor/TV, no necesita sesión), o
+ *  - con player_id + sesión del dueño (el panel de control).
+ */
+function resolvePlayerId(mysqli $db, array $body): int {
+    $key = trim($_GET['k'] ?? $body['k'] ?? '');
+    if ($key !== '') {
+        $stmt = $db->prepare("SELECT id FROM players WHERE player_key = ?");
+        $stmt->bind_param('s', $key);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        if (!$row) respond(['error' => 'invalid_player_key', 'message' => 'Enlace de visor no válido'], 403);
+        return (int)$row['id'];
     }
 
-    // Ensure row id=1 exists so that player_status UPDATE always works
-    $db->query("INSERT IGNORE INTO player_state (id, command) VALUES (1, 'IDLE')");
+    $uid = requireUser();
+    $pid = intval($_GET['player_id'] ?? $body['player_id'] ?? 0);
+    $stmt = $db->prepare("SELECT id FROM players WHERE id = ? AND user_id = ?");
+    $stmt->bind_param('ii', $pid, $uid);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    if (!$row) respond(['error' => 'player_not_found', 'message' => 'Player no encontrado'], 404);
+    return (int)$row['id'];
+}
+
+function playlistIdFor(mysqli $db, int $uid, string $name, bool $create): ?int {
+    if ($create) {
+        $stmt = $db->prepare("INSERT IGNORE INTO playlists (user_id, name) VALUES (?, ?)");
+        $stmt->bind_param('is', $uid, $name);
+        $stmt->execute();
+    }
+    $stmt = $db->prepare("SELECT id FROM playlists WHERE user_id = ? AND name = ?");
+    $stmt->bind_param('is', $uid, $name);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    return $row ? (int)$row['id'] : null;
 }
 
 // ── Router ───────────────────────────────────────────
@@ -96,21 +303,149 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// Acciones que modifican datos solo por POST
+$postOnly = ['register', 'login', 'logout', 'create_player', 'rename_player', 'delete_player',
+             'reset_player_key', 'create_playlist', 'delete_playlist', 'add_video', 'remove_video',
+             'set_state', 'player_status', 'upload_watermark', 'set_watermark', 'delete_watermark'];
+if (in_array($action, $postOnly, true) && $_SERVER['REQUEST_METHOD'] !== 'POST') {
+    respond(['error' => 'Method not allowed'], 405);
+}
+
 $db = getDB();
 ensureTables($db);
 
 switch ($action) {
 
-    // ── GET: list all playlists with their videos ────
+    // ══ Cuentas ═══════════════════════════════════════
+
+    case 'register':
+        $email = strtolower(trim($requestBody['email'] ?? ''));
+        $name  = trim($requestBody['name'] ?? '');
+        $pass  = (string)($requestBody['password'] ?? '');
+
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) respond(['error' => 'Email no válido'], 400);
+        if (strlen($pass) < 8) respond(['error' => 'La contraseña debe tener al menos 8 caracteres'], 400);
+        $name = mb_substr($name !== '' ? $name : explode('@', $email)[0], 0, 120);
+
+        $hash = password_hash($pass, PASSWORD_DEFAULT);
+        $stmt = $db->prepare("INSERT IGNORE INTO users (email, name, password_hash) VALUES (?, ?, ?)");
+        $stmt->bind_param('sss', $email, $name, $hash);
+        $stmt->execute();
+        if ($stmt->affected_rows === 0) respond(['error' => 'Ya existe una cuenta con ese email'], 409);
+        $uid = (int)$db->insert_id;
+
+        // La primera cuenta hereda las listas creadas antes de existir usuarios
+        $count = (int)$db->query("SELECT COUNT(*) AS c FROM users")->fetch_assoc()['c'];
+        if ($count === 1) {
+            $stmt = $db->prepare("UPDATE IGNORE playlists SET user_id = ? WHERE user_id IS NULL");
+            $stmt->bind_param('i', $uid);
+            $stmt->execute();
+        }
+
+        // Cada cuenta empieza con un player
+        createPlayer($db, $uid, 'Mi TV');
+
+        session_regenerate_id(true);
+        $_SESSION['user_id'] = $uid;
+        respond(['success' => true, 'user' => publicUser($db, $uid), 'players' => listPlayers($db, $uid)]);
+
+    case 'login':
+        $email = strtolower(trim($requestBody['email'] ?? ''));
+        $pass  = (string)($requestBody['password'] ?? '');
+        $stmt = $db->prepare("SELECT id, password_hash FROM users WHERE email = ?");
+        $stmt->bind_param('s', $email);
+        $stmt->execute();
+        $u = $stmt->get_result()->fetch_assoc();
+        if (!$u || !password_verify($pass, $u['password_hash'])) {
+            usleep(300000); // frena intentos por fuerza bruta
+            respond(['error' => 'Email o contraseña incorrectos'], 401);
+        }
+        $uid = (int)$u['id'];
+        if (password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
+            $hash = password_hash($pass, PASSWORD_DEFAULT);
+            $stmt = $db->prepare("UPDATE users SET password_hash = ? WHERE id = ?");
+            $stmt->bind_param('si', $hash, $uid);
+            $stmt->execute();
+        }
+        session_regenerate_id(true);
+        $_SESSION['user_id'] = $uid;
+        respond(['success' => true, 'user' => publicUser($db, $uid), 'players' => listPlayers($db, $uid)]);
+
+    case 'logout':
+        $_SESSION = [];
+        session_destroy();
+        respond(['success' => true]);
+
+    case 'me':
+        $uid = currentUserId();
+        $user = $uid ? publicUser($db, $uid) : null;
+        if (!$user) respond(['success' => true, 'user' => null]);
+        respond(['success' => true, 'user' => $user, 'players' => listPlayers($db, $uid)]);
+
+    // ══ Players (pantallas) del usuario ═══════════════
+
+    case 'list_players':
+        $uid = requireUser();
+        respond(['success' => true, 'players' => listPlayers($db, $uid)]);
+
+    case 'create_player':
+        $uid = requireUser();
+        $name = mb_substr(trim($requestBody['name'] ?? ''), 0, 80);
+        if ($name === '') respond(['error' => 'Name is required'], 400);
+        $player = createPlayer($db, $uid, $name);
+        respond(['success' => true, 'player' => $player, 'players' => listPlayers($db, $uid)]);
+
+    case 'rename_player':
+        $uid = requireUser();
+        $pid = intval($requestBody['player_id'] ?? 0);
+        $name = mb_substr(trim($requestBody['name'] ?? ''), 0, 80);
+        if ($name === '') respond(['error' => 'Name is required'], 400);
+        $stmt = $db->prepare("UPDATE players SET name = ? WHERE id = ? AND user_id = ?");
+        $stmt->bind_param('sii', $name, $pid, $uid);
+        $stmt->execute();
+        respond(['success' => true, 'players' => listPlayers($db, $uid)]);
+
+    case 'delete_player':
+        $uid = requireUser();
+        $pid = intval($requestBody['player_id'] ?? 0);
+        $stmt = $db->prepare("SELECT wm_file FROM players WHERE id = ? AND user_id = ?");
+        $stmt->bind_param('ii', $pid, $uid);
+        $stmt->execute();
+        $old = $stmt->get_result()->fetch_assoc();
+        if ($old) deleteWatermarkFile($old['wm_file']);
+        $stmt = $db->prepare("DELETE FROM players WHERE id = ? AND user_id = ?");
+        $stmt->bind_param('ii', $pid, $uid);
+        $stmt->execute();
+        respond(['success' => true, 'players' => listPlayers($db, $uid)]);
+
+    case 'reset_player_key':
+        // Invalida el enlace anterior del visor (por si se compartió)
+        $uid = requireUser();
+        $pid = intval($requestBody['player_id'] ?? 0);
+        $key = newPlayerKey();
+        $stmt = $db->prepare("UPDATE players SET player_key = ? WHERE id = ? AND user_id = ?");
+        $stmt->bind_param('sii', $key, $pid, $uid);
+        $stmt->execute();
+        respond(['success' => true, 'players' => listPlayers($db, $uid)]);
+
+    // ══ Listas del usuario ════════════════════════════
+
     case 'get_playlists':
+        $uid = requireUser();
         $playlists = [];
-        $res = $db->query("SELECT id, name FROM playlists ORDER BY created_at ASC");
+        $stmt = $db->prepare("SELECT id, name FROM playlists WHERE user_id = ? ORDER BY created_at ASC, id ASC");
+        $stmt->bind_param('i', $uid);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        $vStmt = $db->prepare("SELECT video_id, title, channel, thumbnail
+                               FROM playlist_videos WHERE playlist_id = ?
+                               ORDER BY position ASC, added_at ASC");
         while ($row = $res->fetch_assoc()) {
+            $pid = (int)$row['id'];
             $playlists[$row['name']] = [];
-            $vRes = $db->query("SELECT video_id, title, channel, thumbnail
-                                FROM playlist_videos
-                                WHERE playlist_id = {$row['id']}
-                                ORDER BY position ASC, added_at ASC");
+            $vStmt->bind_param('i', $pid);
+            $vStmt->execute();
+            $vRes = $vStmt->get_result();
             while ($v = $vRes->fetch_assoc()) {
                 $playlists[$row['name']][] = [
                     'id'        => $v['video_id'],
@@ -120,177 +455,211 @@ switch ($action) {
                 ];
             }
         }
-        echo json_encode(['success' => true, 'playlists' => $playlists]);
-        break;
+        respond(['success' => true, 'playlists' => (object)$playlists]);
 
-    // ── POST: create a new empty playlist ────────────
     case 'create_playlist':
-        $name = trim($requestBody['name'] ?? '');
-        if (!$name) { echo json_encode(['error' => 'Name is required']); break; }
+        $uid = requireUser();
+        $name = mb_substr(trim($requestBody['name'] ?? ''), 0, 120);
+        if (!$name) respond(['error' => 'Name is required']);
 
-        $stmt = $db->prepare("INSERT IGNORE INTO playlists (name) VALUES (?)");
-        $stmt->bind_param('s', $name);
+        $stmt = $db->prepare("INSERT IGNORE INTO playlists (user_id, name) VALUES (?, ?)");
+        $stmt->bind_param('is', $uid, $name);
         $stmt->execute();
 
         if ($stmt->affected_rows === 0) {
-            echo json_encode(['error' => 'Playlist already exists']);
-        } else {
-            echo json_encode(['success' => true, 'message' => "Playlist '$name' created"]);
+            respond(['error' => 'Playlist already exists']);
         }
-        break;
+        respond(['success' => true, 'message' => "Playlist '$name' created"]);
 
-    // ── POST: delete a playlist (and all its videos) ─
     case 'delete_playlist':
+        $uid = requireUser();
         $name = trim($requestBody['name'] ?? '');
-        if (!$name) { echo json_encode(['error' => 'Name is required']); break; }
+        if (!$name) respond(['error' => 'Name is required']);
 
-        $stmt = $db->prepare("DELETE FROM playlists WHERE name = ?");
-        $stmt->bind_param('s', $name);
+        $stmt = $db->prepare("DELETE FROM playlists WHERE user_id = ? AND name = ?");
+        $stmt->bind_param('is', $uid, $name);
         $stmt->execute();
-        echo json_encode(['success' => true]);
-        break;
+        respond(['success' => true]);
 
-    // ── POST: add a video to a playlist ─────────────
     case 'add_video':
-        $playlistName = trim($requestBody['playlist']  ?? '');
-        $videoId      = trim($requestBody['video_id']  ?? '');
-        $title        = trim($requestBody['title']     ?? '');
-        $channel      = trim($requestBody['channel']   ?? '');
-        $thumbnail    = trim($requestBody['thumbnail'] ?? '');
+        $uid = requireUser();
+        $playlistName = mb_substr(trim($requestBody['playlist']  ?? ''), 0, 120);
+        $videoId      = mb_substr(trim($requestBody['video_id']  ?? ''), 0, 20);
+        $title        = mb_substr(trim($requestBody['title']     ?? ''), 0, 300);
+        $channel      = mb_substr(trim($requestBody['channel']   ?? ''), 0, 200);
+        $thumbnail    = mb_substr(trim($requestBody['thumbnail'] ?? ''), 0, 400);
 
         if (!$playlistName || !$videoId) {
-            echo json_encode(['error' => 'playlist and video_id are required']);
-            break;
+            respond(['error' => 'playlist and video_id are required']);
         }
 
-        // Get or create playlist
-        $stmt = $db->prepare("INSERT IGNORE INTO playlists (name) VALUES (?)");
-        $stmt->bind_param('s', $playlistName);
-        $stmt->execute();
+        $playlistId = playlistIdFor($db, $uid, $playlistName, true);
 
-        $stmt = $db->prepare("SELECT id FROM playlists WHERE name = ?");
-        $stmt->bind_param('s', $playlistName);
-        $stmt->execute();
-        $res = $stmt->get_result();
-        $playlist = $res->fetch_assoc();
-        $playlistId = $playlist['id'];
-
-        // Check duplicate
         $stmt = $db->prepare("SELECT id FROM playlist_videos WHERE playlist_id = ? AND video_id = ?");
         $stmt->bind_param('is', $playlistId, $videoId);
         $stmt->execute();
         if ($stmt->get_result()->num_rows > 0) {
-            echo json_encode(['error' => 'Video already in playlist']);
-            break;
+            respond(['error' => 'Video already in playlist']);
         }
 
-        // Get next position
-        $pos = $db->query("SELECT COALESCE(MAX(position)+1,0) AS pos FROM playlist_videos WHERE playlist_id=$playlistId")->fetch_assoc()['pos'];
+        $stmt = $db->prepare("SELECT COALESCE(MAX(position)+1,0) AS pos FROM playlist_videos WHERE playlist_id = ?");
+        $stmt->bind_param('i', $playlistId);
+        $stmt->execute();
+        $pos = (int)$stmt->get_result()->fetch_assoc()['pos'];
 
         $stmt = $db->prepare("INSERT INTO playlist_videos (playlist_id, video_id, title, channel, thumbnail, position) VALUES (?,?,?,?,?,?)");
         $stmt->bind_param('issssi', $playlistId, $videoId, $title, $channel, $thumbnail, $pos);
         $stmt->execute();
+        respond(['success' => true]);
 
-        echo json_encode(['success' => true]);
-        break;
-
-    // ── POST: remove a video from a playlist ─────────
     case 'remove_video':
+        $uid = requireUser();
         $playlistName = trim($requestBody['playlist'] ?? '');
         $videoId      = trim($requestBody['video_id'] ?? '');
 
         if (!$playlistName || !$videoId) {
-            echo json_encode(['error' => 'playlist and video_id are required']);
-            break;
+            respond(['error' => 'playlist and video_id are required']);
         }
 
         $stmt = $db->prepare("
             DELETE pv FROM playlist_videos pv
             JOIN playlists p ON p.id = pv.playlist_id
-            WHERE p.name = ? AND pv.video_id = ?
+            WHERE p.user_id = ? AND p.name = ? AND pv.video_id = ?
         ");
-        $stmt->bind_param('ss', $playlistName, $videoId);
+        $stmt->bind_param('iss', $uid, $playlistName, $videoId);
         $stmt->execute();
-        echo json_encode(['success' => true]);
-        break;
+        respond(['success' => true]);
 
-    // ── POST: set current player state (called by controller) ──
+    // ══ Estado de reproducción (por player) ═══════════
+
+    // El panel de control envía un comando a uno de SUS players
     case 'set_state':
-        $command   = trim($requestBody['command']    ?? 'IDLE');
-        $videoId   = trim($requestBody['video_id']   ?? '');
-        $title     = trim($requestBody['title']      ?? '');
-        $thumbnail = trim($requestBody['thumbnail']  ?? '');
-        $seekPct   = floatval($requestBody['seek_pct']   ?? 0);
-        $volume    = intval($requestBody['volume']    ?? 50);
+        requireUser();
+        $playerId  = resolvePlayerId($db, ['player_id' => $requestBody['player_id'] ?? null]);
+        $command   = mb_substr(trim($requestBody['command'] ?? 'IDLE'), 0, 30);
+        $videoId   = mb_substr(trim($requestBody['video_id'] ?? ''), 0, 20);
+        $title     = mb_substr(trim($requestBody['title'] ?? ''), 0, 300);
+        $thumbnail = mb_substr(trim($requestBody['thumbnail'] ?? ''), 0, 400);
+        $seekPct   = floatval($requestBody['seek_pct'] ?? 0);
+        $volume    = max(0, min(100, intval($requestBody['volume'] ?? 50)));
         $commandId = intval($requestBody['command_id'] ?? 0);
 
-        $stmt = $db->prepare("
-            INSERT INTO player_state
-                (id, command, video_id, title, thumbnail, seek_pct, volume, command_id)
-            VALUES
-                (1, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-                command    = VALUES(command),
-                video_id   = VALUES(video_id),
-                title      = VALUES(title),
-                thumbnail  = VALUES(thumbnail),
-                seek_pct   = VALUES(seek_pct),
-                volume     = VALUES(volume),
-                command_id = VALUES(command_id)
-        ");
-        $stmt->bind_param('ssssdii', $command, $videoId, $title, $thumbnail, $seekPct, $volume, $commandId);
+        if ($videoId) {
+            $stmt = $db->prepare("UPDATE players SET command = ?, video_id = ?, title = ?, thumbnail = ?,
+                                         seek_pct = ?, volume = ?, command_id = ? WHERE id = ?");
+            $stmt->bind_param('ssssdiii', $command, $videoId, $title, $thumbnail, $seekPct, $volume, $commandId, $playerId);
+        } else {
+            // Sin datos de video: conserva el video actual del player
+            $stmt = $db->prepare("UPDATE players SET command = ?, seek_pct = ?, volume = ?, command_id = ? WHERE id = ?");
+            $stmt->bind_param('sdiii', $command, $seekPct, $volume, $commandId, $playerId);
+        }
         $stmt->execute();
-        echo json_encode(['success' => true]);
-        break;
+        respond(['success' => true]);
 
-    // ── POST: player reports its playback status ──
+    // El visor (TV) reporta su estado de reproducción; se identifica con ?k=
     case 'player_status':
+        $playerId = resolvePlayerId($db, $requestBody);
         $statusJson = json_encode($requestBody['status'] ?? []);
-        $stmt = $db->prepare("
-            INSERT INTO player_state (id, command, status_json, updated_at) 
-            VALUES (1, 'IDLE', ?, NOW())
-            ON DUPLICATE KEY UPDATE 
-            status_json = VALUES(status_json), updated_at = NOW()
-        ");
-        $stmt->bind_param('s', $statusJson);
+        $stmt = $db->prepare("UPDATE players SET status_json = ?, status_at = NOW() WHERE id = ?");
+        $stmt->bind_param('si', $statusJson, $playerId);
         $stmt->execute();
-        echo json_encode(['success' => true]);
-        break;
+        respond(['success' => true]);
 
-    case 'debug_db':
-        $res = $db->query("SELECT * FROM player_state");
-        $rows = [];
-        if ($res) {
-            while ($row = $res->fetch_assoc()) {
-                $rows[] = $row;
+    // Lo consultan el panel (player_id + sesión) y el visor (?k=)
+    case 'get_state':
+        $playerId = resolvePlayerId($db, $requestBody);
+        $stmt = $db->prepare("SELECT *, TIMESTAMPDIFF(SECOND, status_at, NOW()) AS ping_age FROM players WHERE id = ?");
+        $stmt->bind_param('i', $playerId);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        respond(['success' => true, 'state' => [
+            'player_name' => $row['name'],
+            'command'     => $row['command'],
+            'video_id'    => $row['video_id'],
+            'title'       => $row['title'],
+            'thumbnail'   => $row['thumbnail'],
+            'seek_pct'    => (float)$row['seek_pct'],
+            'volume'      => (int)$row['volume'],
+            'command_id'  => (int)$row['command_id'],
+            'status_json' => $row['status_json'],
+            'ping_age'    => $row['ping_age'] === null ? null : (int)$row['ping_age'],
+            'watermark'   => watermarkInfo($row),
+        ]]);
+
+    // ══ Marca de agua (PNG sobre el video) ════════════
+
+    // Subida multipart: campo "file" + player_id
+    case 'upload_watermark':
+        $uid = requireUser();
+        $row = ownedPlayer($db, $uid, intval($_POST['player_id'] ?? $_GET['player_id'] ?? 0));
+        $f = $_FILES['file'] ?? null;
+        if (!$f || $f['error'] !== UPLOAD_ERR_OK) {
+            $tooBig = $f && in_array($f['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true);
+            respond(['error' => $tooBig ? 'La imagen es demasiado grande' : 'No llegó ningún archivo'], 400);
+        }
+        if ($f['size'] > WM_MAX_BYTES) respond(['error' => 'La imagen no puede pasar de 3 MB'], 400);
+        $info = @getimagesize($f['tmp_name']);
+        if (!$info || $info[2] !== IMAGETYPE_PNG) respond(['error' => 'El archivo debe ser una imagen PNG'], 400);
+        if ($info[0] > 5000 || $info[1] > 5000) respond(['error' => 'La imagen es demasiado grande (máx. 5000 px)'], 400);
+
+        $dir  = watermarkDir();
+        $file = bin2hex(random_bytes(12)) . '.png';
+        $dest = $dir . '/' . $file;
+        $saved = false;
+        // Re-codificar con GD (conserva transparencia y descarta cualquier dato extra del archivo)
+        if (function_exists('imagecreatefrompng')) {
+            $img = @imagecreatefrompng($f['tmp_name']);
+            if ($img) {
+                imagealphablending($img, false);
+                imagesavealpha($img, true);
+                $saved = imagepng($img, $dest, 6);
+                imagedestroy($img);
             }
         }
-        echo json_encode(['success' => true, 'data' => $rows]);
-        break;
+        if (!$saved) $saved = move_uploaded_file($f['tmp_name'], $dest);
+        if (!$saved) respond(['error' => 'No se pudo guardar la imagen en el servidor'], 500);
+        @chmod($dest, 0644);
 
-    // ── GET: get current player state (polled by remote players) ─
-    case 'get_state':
-        $res = $db->query("SELECT *, TIMESTAMPDIFF(SECOND, updated_at, NOW()) as ping_age FROM player_state WHERE id = 1");
-        $row = $res ? $res->fetch_assoc() : null;
-        if (!$row) {
-            echo json_encode(['success' => true, 'state' => null]);
-        } else {
-            echo json_encode(['success' => true, 'state' => [
-                'command'    => $row['command'],
-                'video_id'   => $row['video_id'],
-                'title'      => $row['title'],
-                'thumbnail'  => $row['thumbnail'],
-                'seek_pct'   => (float)$row['seek_pct'],
-                'volume'     => (int)$row['volume'],
-                'command_id' => (int)$row['command_id'],
-                'status_json'=> $row['status_json'],
-                'ping_age'   => (int)$row['ping_age']
-            ]]);
-        }
-        break;
+        deleteWatermarkFile($row['wm_file']);
+        $stmt = $db->prepare("UPDATE players SET wm_file = ?, wm_enabled = 1 WHERE id = ?");
+        $pid = (int)$row['id'];
+        $stmt->bind_param('si', $file, $pid);
+        $stmt->execute();
+        $row['wm_file'] = $file;
+        $row['wm_enabled'] = 1;
+        respond(['success' => true, 'watermark' => watermarkInfo($row)]);
+
+    case 'set_watermark':
+        $uid = requireUser();
+        $row = ownedPlayer($db, $uid, intval($requestBody['player_id'] ?? 0));
+        $enabled  = !empty($requestBody['enabled']) ? 1 : 0;
+        $position = in_array($requestBody['position'] ?? '', WM_POSITIONS, true) ? $requestBody['position'] : 'top-right';
+        $size     = max(3, min(60, intval($requestBody['size'] ?? 15)));
+        $opacity  = max(5, min(100, intval($requestBody['opacity'] ?? 80)));
+        $pid = (int)$row['id'];
+        $stmt = $db->prepare("UPDATE players SET wm_enabled = ?, wm_position = ?, wm_size = ?, wm_opacity = ? WHERE id = ?");
+        $stmt->bind_param('isiii', $enabled, $position, $size, $opacity, $pid);
+        $stmt->execute();
+        $row = array_merge($row, ['wm_enabled' => $enabled, 'wm_position' => $position, 'wm_size' => $size, 'wm_opacity' => $opacity]);
+        respond(['success' => true, 'watermark' => watermarkInfo($row)]);
+
+    case 'delete_watermark':
+        $uid = requireUser();
+        $row = ownedPlayer($db, $uid, intval($requestBody['player_id'] ?? 0));
+        deleteWatermarkFile($row['wm_file']);
+        $pid = (int)$row['id'];
+        $stmt = $db->prepare("UPDATE players SET wm_file = '', wm_enabled = 0 WHERE id = ?");
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row['wm_file'] = '';
+        $row['wm_enabled'] = 0;
+        respond(['success' => true, 'watermark' => watermarkInfo($row)]);
+
+    // ══ Búsqueda en YouTube (requiere sesión o clave de visor) ══
 
     // ── GET/POST: Server-side YouTube Search Proxy ──
     case 'search_youtube':
+        if (!currentUserId()) resolvePlayerId($db, $requestBody);
         $query = urlencode($requestBody['query'] ?? $_GET['query'] ?? '');
         if (!$query) {
             echo json_encode(['success' => false, 'error' => 'Empty query']);
@@ -339,6 +708,7 @@ switch ($action) {
         break;
     // ── GET/POST: Related Videos for a given video ID ──
     case 'related_videos':
+        if (!currentUserId()) resolvePlayerId($db, $requestBody);
         $videoId = trim($requestBody['video_id'] ?? $_GET['video_id'] ?? '');
         $title = trim($requestBody['title'] ?? $_GET['title'] ?? '');
         
@@ -395,9 +765,7 @@ switch ($action) {
         break;
 
     default:
-        http_response_code(400);
-        echo json_encode(['error' => "Unknown action: '$action'"]);
-        break;
+        respond(['error' => "Unknown action: '$action'"], 400);
 }
 
 $db->close();

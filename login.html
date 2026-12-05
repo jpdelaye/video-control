@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0f0f13">
+  <title>Bruno TV · Iniciar sesión</title>
+  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+
+<body>
+  <main class="auth-page">
+    <div class="auth-card">
+      <h1>BRUNO<span>TV</span></h1>
+      <p class="auth-sub">Tus listas y tus pantallas, en tu propia cuenta.</p>
+
+      <div class="auth-tabs">
+        <button class="btn btn-primary" id="tab-login" type="button">Entrar</button>
+        <button class="btn" id="tab-register" type="button">Crear cuenta</button>
+      </div>
+
+      <form id="auth-form" novalidate>
+        <input type="text" id="f-name" placeholder="Tu nombre" autocomplete="name" hidden>
+        <input type="email" id="f-email" placeholder="Email" autocomplete="email" required>
+        <input type="password" id="f-password" placeholder="Contraseña" autocomplete="current-password" required>
+        <div class="auth-error" id="auth-error"></div>
+        <button class="btn btn-primary" type="submit" id="f-submit">Entrar</button>
+      </form>
+    </div>
+  </main>
+
+  <script>
+    const form = document.getElementById('auth-form');
+    const nameInput = document.getElementById('f-name');
+    const emailInput = document.getElementById('f-email');
+    const passInput = document.getElementById('f-password');
+    const errorBox = document.getElementById('auth-error');
+    const submitBtn = document.getElementById('f-submit');
+    const tabLogin = document.getElementById('tab-login');
+    const tabRegister = document.getElementById('tab-register');
+    let mode = 'login';
+
+    function setMode(m) {
+      mode = m;
+      const reg = m === 'register';
+      nameInput.hidden = !reg;
+      passInput.autocomplete = reg ? 'new-password' : 'current-password';
+      passInput.placeholder = reg ? 'Contraseña (mínimo 8 caracteres)' : 'Contraseña';
+      submitBtn.textContent = reg ? 'Crear cuenta' : 'Entrar';
+      tabLogin.classList.toggle('btn-primary', !reg);
+      tabRegister.classList.toggle('btn-primary', reg);
+      errorBox.textContent = '';
+    }
+    tabLogin.onclick = () => setMode('login');
+    tabRegister.onclick = () => setMode('register');
+
+    // Si ya hay sesión, ir directo al panel
+    fetch('api.php?action=me', { cache: 'no-store' })
+      .then(r => r.json())
+      .then(d => { if (d.user) location.replace('index.html'); })
+      .catch(() => { });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errorBox.textContent = '';
+      submitBtn.disabled = true;
+      try {
+        const res = await fetch(`api.php?action=${mode}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: nameInput.value.trim(),
+            email: emailInput.value.trim(),
+            password: passInput.value
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          // Cuenta nueva: empieza con la cola vacía en este navegador
+          if (mode === 'register') {
+            try {
+              localStorage.removeItem('yt_active_queue');
+              localStorage.removeItem('yt_queue_index');
+              localStorage.setItem('bt_last_user', data.user.id);
+            } catch (err) { }
+          }
+          location.replace('index.html');
+        } else {
+          errorBox.textContent = data.error || 'No se pudo completar';
+        }
+      } catch (err) {
+        errorBox.textContent = 'Error de conexión';
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+
+</html>

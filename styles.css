@@ -975,3 +975,232 @@ input[type="text"]:focus {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Cuenta de usuario y selector de player ───────────── */
+#account-bar {
+  padding: 12px 20px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.account-user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.account-user span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.account-players {
+  display: flex;
+  gap: 6px;
+}
+
+.account-players select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.85rem;
+}
+
+.btn.account-mini {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+.account-menu[hidden] {
+  display: none;
+}
+
+.account-menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ── Página de login / registro ───────────────────────── */
+.auth-page {
+  min-height: 100vh;
+  height: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  padding: 32px 28px;
+}
+
+.auth-card h1 {
+  font-size: 1.5rem;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.auth-card h1 span {
+  color: var(--accent);
+}
+
+.auth-card p.auth-sub {
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  margin-bottom: 24px;
+}
+
+.auth-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+
+.auth-tabs .btn {
+  flex: 1;
+}
+
+.auth-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-card input {
+  width: 100%;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.95rem;
+}
+
+.auth-card input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.auth-error {
+  color: #fca5a5;
+  font-size: 0.85rem;
+  min-height: 1.2em;
+}
+
+/* ── Marca de agua sobre el video (visor) ─────────────── */
+.watermark {
+  position: absolute;
+  z-index: 5; /* sobre el video, debajo del HUD */
+  height: auto;
+  max-height: 60vh;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+.watermark[hidden] { display: none; }
+.watermark.wm-top-left     { top: 4vh; left: 3vw; }
+.watermark.wm-top-right    { top: 4vh; right: 3vw; }
+.watermark.wm-bottom-left  { bottom: 5vh; left: 3vw; }
+.watermark.wm-bottom-right { bottom: 5vh; right: 3vw; }
+.watermark.wm-center       { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+
+/* ── Panel: ventana de marca de agua ──────────────────── */
+.wm-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(0, 0, 0, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.wm-modal[hidden] { display: none; }
+.wm-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 100%;
+  overflow-y: auto;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 0.9rem;
+}
+.wm-card h3 { font-size: 1.05rem; font-weight: 600; }
+.wm-card .wm-sub { color: var(--text-secondary); font-size: 0.8rem; margin-top: -8px; }
+.wm-preview {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #000 center / cover no-repeat;
+  border: 1px solid var(--border);
+}
+.wm-preview .watermark { max-height: 60%; }
+.wm-preview .watermark.wm-top-left     { top: 4%; left: 3%; }
+.wm-preview .watermark.wm-top-right    { top: 4%; right: 3%; }
+.wm-preview .watermark.wm-bottom-left  { bottom: 5%; left: 3%; }
+.wm-preview .watermark.wm-bottom-right { bottom: 5%; right: 3%; }
+.wm-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  text-align: center;
+  padding: 12px;
+}
+.wm-empty[hidden] { display: none; }
+.wm-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.wm-row label { color: var(--text-secondary); min-width: 80px; }
+.wm-row input[type=range] { flex: 1; accent-color: var(--accent); }
+.wm-row .wm-val { width: 42px; text-align: right; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.wm-positions { display: grid; grid-template-columns: repeat(3, 34px); gap: 4px; }
+.wm-positions button {
+  height: 26px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.7rem;
+}
+.wm-positions button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.wm-positions span { height: 26px; }
+.wm-status { color: var(--text-muted); font-size: 0.75rem; min-height: 1em; }
+.wm-status.error { color: #f87171; }
+.wm-actions { display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.btn.account-wm-btn { justify-content: center; width: 100%; }
