@@ -71,6 +71,7 @@
     bar.innerHTML = `
       <div class="account-user">
         <span title="${esc(Account.user.email)}"><i class="fa-solid fa-circle-user"></i> ${esc(Account.user.name || Account.user.email)}</span>
+        <button class="btn account-mini" id="acc-tvapp" title="App para Android TV: cómo instalarla"><i class="fa-brands fa-android"></i></button>
         <button class="btn account-mini" id="acc-logout" title="Cerrar sesión"><i class="fa-solid fa-right-from-bracket"></i></button>
       </div>
       <label class="account-label">Player que controlas</label>
@@ -129,6 +130,8 @@
       openWatermark();
     };
 
+    bar.querySelector('#acc-tvapp').onclick = openTvApp;
+
     bar.querySelector('#acc-pair').onclick = async () => {
       if (!Account.player) return;
       const code = prompt(`Escribe el código que aparece en la TV.\nQuedará vinculada al player "${Account.player.name}".`);
@@ -160,6 +163,51 @@
       localStorage.removeItem(selectedKey());
       location.reload();
     };
+  }
+
+  // ── Instrucciones para instalar la app de Android TV ──
+  const APK_PATH = 'app/BrunoTV.apk';
+  let tvModal = null;
+
+  function openTvApp() {
+    const apkUrl = new URL(APK_PATH, location.href).href;
+    const shortUrl = apkUrl.replace(/^https?:\/\//, '');
+    if (!tvModal) {
+      tvModal = document.createElement('div');
+      tvModal.className = 'wm-modal';
+      tvModal.innerHTML = `
+        <div class="wm-card" role="dialog" aria-label="App para Android TV" style="max-width:520px;">
+          <h3><i class="fa-brands fa-android"></i> App para Android TV</h3>
+          <p class="wm-sub">Para Android TV, Google TV y Fire TV. La TV reproduce sola lo que mandes desde este panel.</p>
+          <ol style="margin:0;padding-left:20px;line-height:1.55;font-size:0.88rem;display:flex;flex-direction:column;gap:6px;">
+            <li>En la TV, instala la app <b>Downloader</b> desde la Play Store (o la Appstore en Fire TV).</li>
+            <li>Activa las opciones de desarrollador: <b>Ajustes › Sistema › Información</b> y pulsa 7 veces en <b>Compilación</b>.</li>
+            <li>Permite instalar apps de fuentes desconocidas a <b>Downloader</b> (Ajustes › Apps › Seguridad, o Opciones para desarrolladores en Fire TV).</li>
+            <li>Abre Downloader, escribe <b id="tv-apk-short"></b> y pulsa <b>Instalar</b>.</li>
+            <li>Abre la app <b>Bruno TV</b>: verás un código de 6 letras.</li>
+            <li>Aquí en el panel elige el player y pulsa <b>“Vincular TV con código”</b>. Escribe el código y listo.</li>
+          </ol>
+          <p class="wm-sub" style="margin:0;">Con el botón <b>Menú</b> del mando puedes vincular la TV a otro player. Para salir, pulsa <b>Atrás</b> dos veces.</p>
+          <div class="wm-actions">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn account-mini" id="tv-copy"><i class="fa-solid fa-link"></i> Copiar enlace</button>
+              <a class="btn account-mini" id="tv-download" download style="text-decoration:none;"><i class="fa-solid fa-download"></i> Descargar APK</a>
+            </div>
+            <button class="btn btn-primary account-mini" id="tv-close">Listo</button>
+          </div>
+        </div>`;
+      document.body.appendChild(tvModal);
+      const close = () => { tvModal.hidden = true; };
+      tvModal.addEventListener('click', (ev) => { if (ev.target === tvModal) close(); });
+      tvModal.querySelector('#tv-close').onclick = close;
+    }
+    tvModal.querySelector('#tv-apk-short').textContent = shortUrl;
+    tvModal.querySelector('#tv-download').href = apkUrl;
+    tvModal.querySelector('#tv-copy').onclick = async (ev) => {
+      try { await navigator.clipboard.writeText(apkUrl); ev.currentTarget.innerHTML = '<i class="fa-solid fa-check"></i> Copiado'; }
+      catch (e) { prompt('Enlace de la app:', apkUrl); }
+    };
+    tvModal.hidden = false;
   }
 
   // ── Marca de agua (PNG sobre el video del player activo) ──
