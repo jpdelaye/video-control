@@ -156,6 +156,33 @@ function ensureTables(mysqli $db): void {
             $db->query("ALTER TABLE players ADD COLUMN `$col` $def");
         }
     }
+
+    // Vinculación de TVs con código corto (app de Android TV / tv.html).
+    // La TV pide un código, el dueño lo escribe en el panel y la TV recibe la clave.
+    $db->query("
+        CREATE TABLE IF NOT EXISTS pair_codes (
+            code        CHAR(6)      NOT NULL PRIMARY KEY,
+            token       CHAR(32)     NOT NULL UNIQUE,
+            player_id   INT UNSIGNED NULL,
+            created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+}
+
+// ── Vinculación con código ───────────────────────────
+const PAIR_TTL_SECONDS = 15 * 60;
+const PAIR_ALPHABET    = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sin 0/O ni 1/I
+
+function newPairCode(): string {
+    $out = '';
+    for ($i = 0; $i < 6; $i++) {
+        $out .= PAIR_ALPHABET[random_int(0, strlen(PAIR_ALPHABET) - 1)];
+    }
+    return $out;
+}
+
+function purgePairCodes(mysqli $db): void {
+    $db->query("DELETE FROM pair_codes WHERE created_at < NOW() - INTERVAL " . PAIR_TTL_SECONDS . " SECOND");
 }
 
 // ── Marca de agua ────────────────────────────────────
@@ -306,7 +333,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // Acciones que modifican datos solo por POST
 $postOnly = ['register', 'login', 'logout', 'create_player', 'rename_player', 'delete_player',
              'reset_player_key', 'create_playlist', 'delete_playlist', 'add_video', 'remove_video',
-             'set_state', 'player_status', 'upload_watermark', 'set_watermark', 'delete_watermark'];
+             'set_state', 'player_status', 'upload_watermark', 'set_watermark', 'delete_watermark',
+             'pair_start', 'pair_claim'];
 if (in_array($action, $postOnly, true) && $_SERVER['REQUEST_METHOD'] !== 'POST') {
     respond(['error' => 'Method not allowed'], 405);
 }
@@ -427,6 +455,63 @@ switch ($action) {
         $stmt->bind_param('sii', $key, $pid, $uid);
         $stmt->execute();
         respond(['success' => true, 'players' => listPlayers($db, $uid)]);
+
+    // ══ Vincular una TV con código ════════════════════
+
+    // La TV (sin sesión) pide un código para mostrar en pantalla
+    case 'pair_start':
+        purgePairCodes($db);
+        $token = bin2hex(random_bytes(16));
+        for ($i = 0; $i < 10; $i++) {
+            $code = newPairCode();
+            $stmt = $db->prepare("INSERT IGNORE INTO pair_codes (code, token) VALUES (?, ?)");
+            $stmt->bind_param('ss', $code, $token);
+            $stmt->execute();
+            if ($stmt->affected_rows === 1) {
+                respond(['success' => true, 'code' => $code, 'token' => $token, 'expires_in' => PAIR_TTL_SECONDS]);
+            }
+        }
+        respond(['error' => 'No se pudo generar el código, inténtalo de nuevo'], 503);
+
+    // La TV pregunta si ya la vincularon (con el token secreto, no con el código)
+    case 'pair_poll':
+        $token = preg_replace('/[^a-f0-9]/', '', $_GET['token'] ?? '');
+        $stmt = $db->prepare("SELECT code, player_id, TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age
+                              FROM pair_codes WHERE token = ?");
+        $stmt->bind_param('s', $token);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        if (!$row || (int)$row['age'] > PAIR_TTL_SECONDS) {
+            respond(['success' => true, 'status' => 'expired']);
+        }
+        if ($row['player_id'] === null) {
+            respond(['success' => true, 'status' => 'pending', 'expires_in' => PAIR_TTL_SECONDS - (int)$row['age']]);
+        }
+        $pid = (int)$row['player_id'];
+        $stmt = $db->prepare("SELECT player_key, name FROM players WHERE id = ?");
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $p = $stmt->get_result()->fetch_assoc();
+        $stmt = $db->prepare("DELETE FROM pair_codes WHERE token = ?");
+        $stmt->bind_param('s', $token);
+        $stmt->execute();
+        if (!$p) respond(['success' => true, 'status' => 'expired']);
+        respond(['success' => true, 'status' => 'linked', 'key' => $p['player_key'], 'name' => $p['name']]);
+
+    // El dueño escribe en el panel el código que ve en la TV
+    case 'pair_claim':
+        $uid = requireUser();
+        $pid = intval($requestBody['player_id'] ?? 0);
+        $player = ownedPlayer($db, $uid, $pid);
+        $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $requestBody['code'] ?? ''));
+        purgePairCodes($db);
+        $stmt = $db->prepare("UPDATE pair_codes SET player_id = ? WHERE code = ? AND player_id IS NULL");
+        $stmt->bind_param('is', $pid, $code);
+        $stmt->execute();
+        if ($stmt->affected_rows !== 1) {
+            respond(['error' => 'invalid_code', 'message' => 'Código no válido o caducado. Revisa el que aparece en la TV.'], 404);
+        }
+        respond(['success' => true, 'player' => ['id' => $pid, 'name' => $player['name']]]);
 
     // ══ Listas del usuario ════════════════════════════
 
