@@ -316,6 +316,43 @@ function playlistIdFor(mysqli $db, int $uid, string $name, bool $create): ?int {
     return $row ? (int)$row['id'] : null;
 }
 
+// ── Búsqueda en YouTube (lee la página de resultados) ─
+// Devuelve null si no se pudo leer YouTube.
+function ytSearch(string $query, int $limit = 15, string $excludeId = ''): ?array {
+    $context = stream_context_create([
+        'http' => [
+            'header' => "Accept-Language: es-ES,es;q=0.9\r\n" .
+                        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\n",
+            'timeout' => 10,
+        ]
+    ]);
+    $html = @file_get_contents('https://www.youtube.com/results?search_query=' . urlencode($query), false, $context);
+    if (!$html) return null;
+    if (!preg_match('/var ytInitialData = ({.*?});<\/script>/', $html, $m)) return null;
+
+    $data = json_decode($m[1], true);
+    $videos = [];
+    $contents = $data['contents']['twoColumnSearchResultsRenderer']['primaryContents']['sectionListRenderer']['contents'] ?? [];
+    foreach ($contents as $section) {
+        foreach ($section['itemSectionRenderer']['contents'] ?? [] as $item) {
+            if (!isset($item['videoRenderer'])) continue;
+            $v = $item['videoRenderer'];
+            $vid = $v['videoId'] ?? '';
+            if (!$vid || $vid === $excludeId) continue;
+            $videos[] = [
+                'id'        => $vid,
+                'title'     => $v['title']['runs'][0]['text'] ?? '',
+                'channel'   => $v['ownerText']['runs'][0]['text'] ?? '',
+                'duration'  => $v['lengthText']['simpleText'] ?? '',
+                'views'     => $v['shortViewCountText']['simpleText'] ?? '',
+                'thumbnail' => "https://img.youtube.com/vi/$vid/hqdefault.jpg",
+            ];
+            if (count($videos) >= $limit) break 2;
+        }
+    }
+    return $videos;
+}
+
 // ── Router ───────────────────────────────────────────
 $action      = $_GET['action'] ?? $_POST['action'] ?? '';
 $requestBody = [];
@@ -334,7 +371,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $postOnly = ['register', 'login', 'logout', 'create_player', 'rename_player', 'delete_player',
              'reset_player_key', 'create_playlist', 'delete_playlist', 'add_video', 'remove_video',
              'set_state', 'player_status', 'upload_watermark', 'set_watermark', 'delete_watermark',
-             'pair_start', 'pair_claim'];
+             'pair_start', 'pair_claim', 'ai_chat'];
 if (in_array($action, $postOnly, true) && $_SERVER['REQUEST_METHOD'] !== 'POST') {
     respond(['error' => 'Method not allowed'], 405);
 }
@@ -745,109 +782,35 @@ switch ($action) {
     // ── GET/POST: Server-side YouTube Search Proxy ──
     case 'search_youtube':
         if (!currentUserId()) resolvePlayerId($db, $requestBody);
-        $query = urlencode($requestBody['query'] ?? $_GET['query'] ?? '');
-        if (!$query) {
-            echo json_encode(['success' => false, 'error' => 'Empty query']);
-            break;
-        }
+        $query = trim($requestBody['query'] ?? $_GET['query'] ?? '');
+        if ($query === '') respond(['success' => false, 'error' => 'Empty query']);
+        $videos = ytSearch($query, 15);
+        if ($videos === null) respond(['success' => false, 'error' => 'No se pudo conectar a YouTube']);
+        respond(['success' => true, 'data' => $videos]);
 
-        // Fetch YouTube search results HTML
-        $context = stream_context_create([
-            'http' => [
-                'header' => "Accept-Language: es-ES,es;q=0.9\r\n" .
-                            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\n"
-            ]
-        ]);
-        $html = @file_get_contents("https://www.youtube.com/results?search_query=$query", false, $context);
-
-        if (!$html) {
-            echo json_encode(['success' => false, 'error' => 'No se pudo conectar a YouTube']);
-            break;
-        }
-
-        // Extract the ytInitialData JSON object from the page
-        if (preg_match('/var ytInitialData = ({.*?});<\/script>/', $html, $matches)) {
-            $data = json_decode($matches[1], true);
-            $videos = [];
-            
-            $contents = $data['contents']['twoColumnSearchResultsRenderer']['primaryContents']['sectionListRenderer']['contents'] ?? [];
-            foreach ($contents as $section) {
-                $items = $section['itemSectionRenderer']['contents'] ?? [];
-                foreach ($items as $item) {
-                    if (isset($item['videoRenderer'])) {
-                        $v = $item['videoRenderer'];
-                        $videos[] = [
-                            'id' => $v['videoId'] ?? '',
-                            'title' => $v['title']['runs'][0]['text'] ?? '',
-                            'channel' => $v['ownerText']['runs'][0]['text'] ?? '',
-                            'thumbnail' => "https://img.youtube.com/vi/" . ($v['videoId'] ?? '') . "/hqdefault.jpg"
-                        ];
-                        if (count($videos) >= 15) break 2; // Limit to 15 results
-                    }
-                }
-            }
-            echo json_encode(['success' => true, 'data' => $videos]);
-        } else {
-            echo json_encode(['success' => false, 'error' => 'No se pudo leer la respuesta de YouTube']);
-        }
-        break;
     // ── GET/POST: Related Videos for a given video ID ──
     case 'related_videos':
         if (!currentUserId()) resolvePlayerId($db, $requestBody);
         $videoId = trim($requestBody['video_id'] ?? $_GET['video_id'] ?? '');
         $title = trim($requestBody['title'] ?? $_GET['title'] ?? '');
-        
         if (!$videoId && !$title) {
-            echo json_encode(['success' => false, 'error' => 'video_id or title is required']);
-            break;
+            respond(['success' => false, 'error' => 'video_id or title is required']);
         }
+        // Buscar en YouTube usando el título del video (o el ID si no hay título),
+        // sin incluir el video que ya se está reproduciendo
+        $videos = ytSearch($title ? $title : $videoId, 12, $videoId);
+        if ($videos === null) respond(['success' => false, 'error' => 'No se pudo conectar a YouTube']);
+        respond(['success' => true, 'data' => $videos]);
 
-        // Buscar en YouTube usando el título del video (o el ID si no hay título)
-        $query = urlencode($title ? $title : $videoId);
-        $context = stream_context_create([
-            'http' => [
-                'header' => "Accept-Language: es-ES,es;q=0.9\r\n" .
-                            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\n",
-                'timeout' => 8
-            ]
-        ]);
-        
-        $html = @file_get_contents("https://www.youtube.com/results?search_query=$query", false, $context);
+    // ══ Asistente IA (Claude) ════════════════════════════
+    case 'ai_status':
+        requireUser();
+        respond(['success' => true, 'enabled' => defined('OPENROUTER_API_KEY') && OPENROUTER_API_KEY !== '']);
 
-        if (!$html) {
-            echo json_encode(['success' => false, 'error' => 'No se pudo conectar a YouTube']);
-            break;
-        }
-
-        if (preg_match('/var ytInitialData = ({.*?});<\/script>/', $html, $matches)) {
-            $data = json_decode($matches[1], true);
-            $videos = [];
-            
-            $contents = $data['contents']['twoColumnSearchResultsRenderer']['primaryContents']['sectionListRenderer']['contents'] ?? [];
-            foreach ($contents as $section) {
-                $items = $section['itemSectionRenderer']['contents'] ?? [];
-                foreach ($items as $item) {
-                    if (isset($item['videoRenderer'])) {
-                        $v = $item['videoRenderer'];
-                        $vid = $v['videoId'] ?? '';
-                        // No incluir el video que ya se está reproduciendo
-                        if (!$vid || $vid === $videoId) continue;
-                        
-                        $videos[] = [
-                            'id' => $vid,
-                            'title' => $v['title']['runs'][0]['text'] ?? '',
-                            'channel' => $v['ownerText']['runs'][0]['text'] ?? '',
-                            'thumbnail' => "https://img.youtube.com/vi/" . $vid . "/hqdefault.jpg"
-                        ];
-                        if (count($videos) >= 12) break 2;
-                    }
-                }
-            }
-            echo json_encode(['success' => true, 'data' => $videos]);
-        } else {
-            echo json_encode(['success' => false, 'error' => 'No se pudo leer la respuesta de búsqueda de YouTube']);
-        }
-        break;
+    case 'ai_chat':
+        $uid = requireUser();
+        require_once __DIR__ . '/ai.php';
+        respond(aiChat($db, $uid, $requestBody['messages'] ?? []));
 
     default:
         respond(['error' => "Unknown action: '$action'"], 400);
