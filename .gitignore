@@ -2,3 +2,4 @@
 .vscode/sftp.json
 config.php
 uploads/
+ai-config.php

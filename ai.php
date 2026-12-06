@@ -8,6 +8,15 @@
 
 if (!defined('DB_HOST')) { http_response_code(403); exit; }
 
+// La clave puede ir en config.php o en ai-config.php (no se sube a git)
+if (!defined('OPENROUTER_API_KEY') && file_exists(__DIR__ . '/ai-config.php')) {
+    require __DIR__ . '/ai-config.php';
+}
+
+function aiEnabled(): bool {
+    return defined('OPENROUTER_API_KEY') && OPENROUTER_API_KEY !== '';
+}
+
 const AI_MAX_STEPS    = 8;     // vueltas máximas del bucle de herramientas por mensaje
 const AI_MAX_HISTORY  = 24;    // mensajes de la conversación que se envían
 const AI_MAX_MSG_LEN  = 2000;  // caracteres por mensaje del usuario
@@ -193,7 +202,7 @@ function aiAddToPlaylist(mysqli $db, int $uid, string $name, array $videos): arr
 }
 
 function aiChat(mysqli $db, int $uid, $history): array {
-    if (!defined('OPENROUTER_API_KEY') || OPENROUTER_API_KEY === '') {
+    if (!aiEnabled()) {
         return ['success' => false, 'error' => 'El asistente no está configurado: falta OPENROUTER_API_KEY en config.php.'];
     }
     $limit = defined('AI_DAILY_LIMIT') ? (int)AI_DAILY_LIMIT : 100;

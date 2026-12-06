@@ -805,7 +805,8 @@ switch ($action) {
     // ══ Asistente IA (Claude) ════════════════════════════
     case 'ai_status':
         requireUser();
-        respond(['success' => true, 'enabled' => defined('OPENROUTER_API_KEY') && OPENROUTER_API_KEY !== '']);
+        require_once __DIR__ . '/ai.php';
+        respond(['success' => true, 'enabled' => aiEnabled()]);
 
     case 'ai_chat':
         $uid = requireUser();
