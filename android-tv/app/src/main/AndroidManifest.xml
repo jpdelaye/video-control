@@ -8,8 +8,8 @@
     <!-- Necesario en Android 10+ para abrirse sola al encender la TV -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Es una app de TV, pero también se puede instalar en tablets/móviles -->
-    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <!-- Solo TV: Google Play la ofrecerá únicamente a Android TV / Google TV -->
+    <uses-feature android:name="android.software.leanback" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application
