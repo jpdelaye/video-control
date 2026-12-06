@@ -157,6 +157,11 @@ function ensureTables(mysqli $db): void {
         }
     }
 
+    // Subtítulos de YouTube por player (apagados por defecto)
+    if (!columnExists($db, 'players', 'captions')) {
+        $db->query("ALTER TABLE players ADD COLUMN captions TINYINT(1) NOT NULL DEFAULT 0");
+    }
+
     // Vinculación de TVs con código corto (app de Android TV / tv.html).
     // La TV pide un código, el dueño lo escribe en el panel y la TV recibe la clave.
     $db->query("
@@ -370,7 +375,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // Acciones que modifican datos solo por POST
 $postOnly = ['register', 'login', 'logout', 'create_player', 'rename_player', 'delete_player',
              'reset_player_key', 'create_playlist', 'delete_playlist', 'add_video', 'remove_video',
-             'set_state', 'player_status', 'upload_watermark', 'set_watermark', 'delete_watermark',
+             'set_state', 'set_captions', 'player_status', 'upload_watermark', 'set_watermark', 'delete_watermark',
              'pair_start', 'pair_claim', 'ai_chat'];
 if (in_array($action, $postOnly, true) && $_SERVER['REQUEST_METHOD'] !== 'POST') {
     respond(['error' => 'Method not allowed'], 405);
@@ -706,7 +711,19 @@ switch ($action) {
             'status_json' => $row['status_json'],
             'ping_age'    => $row['ping_age'] === null ? null : (int)$row['ping_age'],
             'watermark'   => watermarkInfo($row),
+            'captions'    => !empty($row['captions']),
         ]]);
+
+    // Activar / desactivar subtítulos del player (desde el panel)
+    case 'set_captions':
+        $uid = requireUser();
+        $row = ownedPlayer($db, $uid, intval($requestBody['player_id'] ?? 0));
+        $enabled = !empty($requestBody['enabled']) ? 1 : 0;
+        $pid = (int)$row['id'];
+        $stmt = $db->prepare("UPDATE players SET captions = ? WHERE id = ?");
+        $stmt->bind_param('ii', $enabled, $pid);
+        $stmt->execute();
+        respond(['success' => true, 'captions' => (bool)$enabled]);
 
     // ══ Marca de agua (PNG sobre el video) ════════════
 

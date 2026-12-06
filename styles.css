@@ -1366,3 +1366,15 @@ input[type="text"]:focus {
   }
   .app-container .ai-panel.mobile-active { display: flex; flex-direction: column; }
 }
+
+/* Botón de subtítulos (panel de control) */
+.control-btn.cc-btn {
+  font-size: 1.1rem;
+  width: 36px;
+  height: 36px;
+  opacity: 0.45;
+}
+.control-btn.cc-btn.active {
+  color: var(--accent);
+  opacity: 1;
+}

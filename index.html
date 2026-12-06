@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>YouTube Remote Controller</title>
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 
@@ -132,6 +132,8 @@
           </div>
 
           <div class="volume-control">
+            <button class="control-btn cc-btn" id="btn-captions" title="Subtítulos desactivados" aria-pressed="false"><i
+                class="fa-solid fa-closed-captioning"></i></button>
             <i class="fa-solid fa-volume-high" id="volume-icon"></i>
             <input type="range" class="slider-bar" id="volume-slider" min="0" max="100" value="50">
           </div>
@@ -812,6 +814,17 @@
     }
 
     // ── Remote Player State Polling (Multi-Device) ──
+    // ── Subtítulos ──
+    const btnCaptions = document.getElementById('btn-captions');
+    let captionsOn = false;
+    let captionsPendingUntil = 0;
+    function setCaptionsButton(on) {
+      captionsOn = !!on;
+      btnCaptions.classList.toggle('active', captionsOn);
+      btnCaptions.setAttribute('aria-pressed', captionsOn ? 'true' : 'false');
+      btnCaptions.title = captionsOn ? 'Subtítulos activados (clic para quitar)' : 'Subtítulos desactivados (clic para poner)';
+    }
+
     function startRemoteStatusPolling() {
       setInterval(async () => {
         try {
@@ -827,6 +840,10 @@
 
           // If the player sent a status update to the server in the last 15 seconds, it's alive
           // (Increased tolerance to 15s because iOS might throttle setInterval)
+          if (data.success && data.state && Date.now() > captionsPendingUntil) {
+            setCaptionsButton(data.state.captions);
+          }
+
           if (data.success && data.state && data.state.ping_age !== null && data.state.ping_age < 15) {
             if (data.state.status_json) {
               const status = JSON.parse(data.state.status_json);
@@ -893,6 +910,22 @@
         const val = parseInt(volumeSlider.value);
         updateVolumeIcon(val);
         sendCommand('SET_VOLUME', { volume: val });
+      });
+
+      // Subtítulos on/off (se guarda por player; apagados por defecto)
+      btnCaptions.addEventListener('click', () => {
+        setCaptionsButton(!captionsOn);
+        captionsPendingUntil = Date.now() + 4000; // que el sondeo no lo revierta mientras se guarda
+        const payload = { enabled: captionsOn };
+        // Visor en este mismo navegador (sin pasar por el servidor)
+        if (channel) { try { channel.postMessage({ type: 'SET_CAPTIONS', payload }); } catch (e) { } }
+        localStorage.setItem(Account.localKey('yt_remote_command'), JSON.stringify({ type: 'SET_CAPTIONS', payload, _timestamp: Date.now() }));
+        // Visores remotos (TV, app): lo leen de get_state
+        fetch('api.php?action=set_captions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ player_id: Account.player ? Account.player.id : 0, enabled: captionsOn })
+        }).catch(() => { });
       });
 
       // Mute Toggle on icon click

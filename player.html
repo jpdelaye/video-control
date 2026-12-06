@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#0f0f13">
   <link rel="manifest" href="manifest.json">
   <title>YouTube Fullscreen Viewer</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=5">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <!-- NoSleep.js prevents the screen from going to sleep on iOS/iPadOS -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/nosleep/0.12.0/NoSleep.min.js"></script>
@@ -162,6 +162,8 @@
     }
     let lastCommandId = 0;       // track last executed command to avoid re-running
     let pollingInterval = null;
+    let captionsOn = false;      // subtítulos: apagados por defecto, los activa el panel
+    let lastCaptionsApply = 0;
 
     // HUD element control timers
     let hudTimeout;
@@ -187,6 +189,7 @@
         fs: 0,
         rel: 0,
         iv_load_policy: 3,
+        cc_load_policy: 0, // sin subtítulos forzados
         modestbranding: 1
       };
 
@@ -202,9 +205,46 @@
         events: {
           'onReady': onPlayerReady,
           'onStateChange': onPlayerStateChange,
-          'onError': onPlayerError
+          'onError': onPlayerError,
+          // el módulo de subtítulos se carga con cada video; el filtro de tiempo evita
+          // un bucle, porque loadModule/unloadModule también disparan este evento
+          'onApiChange': () => { if (Date.now() - lastCaptionsApply > 800) applyCaptions(); }
         }
       });
+    }
+
+    // ── Subtítulos ─────────────────────────────────────
+    // YouTube puede volver a mostrarlos al cambiar de video, así que se
+    // re-aplican al reproducir y cada vez que cambia el módulo de subtítulos.
+    function applyCaptions() {
+      if (!player || typeof player.loadModule !== 'function') return;
+      lastCaptionsApply = Date.now();
+      try {
+        if (captionsOn) {
+          player.loadModule('captions');
+          const tracks = player.getOption('captions', 'tracklist') || [];
+          if (tracks.length) {
+            const current = player.getOption('captions', 'track') || {};
+            if (!current.languageCode) {
+              const t = tracks.find(x => /^es/i.test(x.languageCode)) || tracks[0];
+              player.setOption('captions', 'track', { languageCode: t.languageCode });
+            }
+          }
+        } else {
+          player.setOption('captions', 'track', {});
+          player.unloadModule('captions');
+        }
+      } catch (e) { /* el video puede no tener subtítulos */ }
+    }
+
+    function setCaptions(enabled, announce) {
+      enabled = !!enabled;
+      if (enabled === captionsOn) return;
+      captionsOn = enabled;
+      applyCaptions();
+      // El listado de pistas tarda un momento en llegar después de cargar el módulo
+      if (enabled) setTimeout(applyCaptions, 1500);
+      if (announce) triggerAlert('closed-captioning', enabled ? 'SUBTÍTULOS ACTIVADOS' : 'SUBTÍTULOS DESACTIVADOS');
     }
 
     function onPlayerReady(event) {
@@ -231,6 +271,7 @@
 
       // Show HUD when status changes
       if (event.data === YT.PlayerState.PLAYING) {
+        applyCaptions();
         showHUD();
         triggerAlert('play', 'REPRODUCIR');
 
@@ -305,6 +346,10 @@
           }
           break;
 
+        case 'SET_CAPTIONS':
+          setCaptions(payload.enabled, true);
+          break;
+
         case 'PING':
           sendStatusUpdate();
           break;
@@ -363,6 +408,7 @@
 
           const s = data.state;
           applyWatermark(s.watermark);
+          setCaptions(s.captions, !isFirstPoll);
 
           // ── Initial connection: always sync current video ─────
           if (isFirstPoll && s.video_id) {
@@ -436,7 +482,10 @@
           showUnlinkedMessage('Este enlace ya no es válido. Copia el enlace nuevo del visor desde el panel de control.');
           return;
         }
-        if (data.success && data.state) applyWatermark(data.state.watermark);
+        if (data.success && data.state) {
+          applyWatermark(data.state.watermark);
+          captionsOn = !!data.state.captions;
+        }
         if (data.success && data.state && data.state.player_name) {
           document.title = `${data.state.player_name} · Bruno TV`;
         }
