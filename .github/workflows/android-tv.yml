@@ -24,17 +24,20 @@ jobs:
       # ubuntu-latest ya trae el Android SDK (ANDROID_HOME)
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.10.2'
+          gradle-version: '8.14.3'
 
       - name: Compilar APK
         run: |
-          gradle -p android-tv assembleRelease --no-daemon
+          gradle -p android-tv assembleRelease bundleRelease --no-daemon
           cp android-tv/app/build/outputs/apk/release/app-release-unsigned.apk BrunoTV-unsigned.apk
+          cp android-tv/app/build/outputs/bundle/release/app-release.aab BrunoTV-unsigned.aab
 
       - uses: actions/upload-artifact@v4
         with:
           name: BrunoTV-unsigned-apk
-          path: BrunoTV-unsigned.apk
+          path: |
+            BrunoTV-unsigned.apk
+            BrunoTV-unsigned.aab
 
       # Publica el APK en una release fija para tener siempre un enlace de descarga
       - name: Publicar en la release "android-tv"
@@ -45,4 +48,4 @@ jobs:
             gh release create android-tv --title "App Android TV" \
               --notes "APK sin firmar de Bruno TV para Android TV (se firma aparte antes de instalar)." \
               --target "$GITHUB_SHA" --prerelease
-          gh release upload android-tv BrunoTV-unsigned.apk --clobber
+          gh release upload android-tv BrunoTV-unsigned.apk BrunoTV-unsigned.aab --clobber
