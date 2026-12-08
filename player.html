@@ -140,6 +140,11 @@
     })();
     const PLAYER_API = `${API_URL}?k=${encodeURIComponent(PLAYER_KEY)}&action=`;
 
+    // Dentro de la app de Android TV (su WebView añade "BrunoTVApp" al user agent):
+    // sin clave válida vuelve a la pantalla de vinculación y arranca sin tocar nada.
+    const IS_TV_APP = /BrunoTVApp/.test(navigator.userAgent);
+    if (IS_TV_APP && !PLAYER_KEY) location.replace('tv.html');
+
     // Sin clave válida: explicar cómo vincular esta pantalla
     function showUnlinkedMessage(text) {
       const ov = document.getElementById('connect-overlay');
@@ -213,6 +218,12 @@
 
       // Heartbeat timer to periodically update the controller
       setInterval(sendStatusUpdate, 1000);
+
+      // En la app de TV no hace falta tocar la pantalla: la app ya permite autoplay
+      if (IS_TV_APP && PLAYER_KEY) {
+        const ov = document.getElementById('connect-overlay');
+        if (ov) ov.click();
+      }
     }
 
     function onPlayerStateChange(event) {
@@ -421,6 +432,7 @@
       .then(data => {
         if (PLAYER_KEY && data.error === 'invalid_player_key') {
           try { localStorage.removeItem('bt_player_key'); } catch (e) { }
+          if (IS_TV_APP) { location.replace('tv.html'); return; }
           showUnlinkedMessage('Este enlace ya no es válido. Copia el enlace nuevo del visor desde el panel de control.');
           return;
         }
