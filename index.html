@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>YouTube Remote Controller</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 
@@ -52,8 +52,11 @@
     <div class="main-content">
       <div class="panel-header" style="border-bottom: none; padding-bottom: 0;">
         <h2><i class="fa-solid fa-compass"></i> Descubrir Videos</h2>
-        <button class="btn" id="btn-open-player" title="Abrir Visor"><i class="fa-solid fa-external-link"></i> Abrir
-          Visor</button>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn" id="btn-toggle-ai" title="Asistente IA"><i class="fa-solid fa-wand-magic-sparkles"></i> Asistente IA</button>
+          <button class="btn" id="btn-open-player" title="Abrir Visor"><i class="fa-solid fa-external-link"></i> Abrir
+            Visor</button>
+        </div>
       </div>
 
       <div class="panel-body">
@@ -154,6 +157,22 @@
       </div>
     </div>
 
+    <!-- Columna: Asistente IA -->
+    <div class="ai-panel" id="ai-panel">
+      <div class="panel-header" style="padding: 16px 20px;">
+        <h3 style="font-size: 1rem; font-weight: 600;"><i class="fa-solid fa-wand-magic-sparkles" style="color: var(--accent);"></i> Asistente IA</h3>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn" id="ai-clear" title="Nueva conversación" style="padding: 6px 10px; font-size: 0.8rem;"><i class="fa-solid fa-rotate-right"></i></button>
+          <button class="btn" id="ai-close" title="Cerrar" style="padding: 6px 10px; font-size: 0.8rem;"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      </div>
+      <div class="ai-messages" id="ai-messages"></div>
+      <form class="ai-form" id="ai-form">
+        <textarea id="ai-input" rows="1" placeholder="Ej: hazme una lista de canciones para dormir..."></textarea>
+        <button class="btn btn-primary" id="ai-send" type="submit" title="Enviar"><i class="fa-solid fa-paper-plane"></i></button>
+      </form>
+    </div>
+
   </div><!-- /.app-container -->
 
   <!-- Mobile Bottom Tab Bar (hidden on desktop via CSS) -->
@@ -169,6 +188,10 @@
     <button class="tab-btn" data-panel="queue-panel" id="tab-cola" aria-label="Cola">
       <i class="fa-solid fa-list-ul"></i>
       <span>Cola</span>
+    </button>
+    <button class="tab-btn" data-panel="ai-panel" id="tab-ia" aria-label="Asistente IA">
+      <i class="fa-solid fa-wand-magic-sparkles"></i>
+      <span>IA</span>
     </button>
   </nav>
 
@@ -1638,6 +1661,7 @@
         sidebar: document.querySelector('.sidebar'),
         'main-content': document.querySelector('.main-content'),
         'queue-panel': document.querySelector('.queue-panel'),
+        'ai-panel': document.querySelector('.ai-panel'),
       };
       const tabBtns = document.querySelectorAll('.tab-btn');
 
@@ -1699,6 +1723,7 @@
     })();
 
   </script>
+  <script src="ai-assistant.js?v=1"></script>
 </body>
 
 </html>

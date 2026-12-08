@@ -26,6 +26,7 @@ El proyecto separa la experiencia en dos pantallas:
 - Modo visor fullscreen para pantalla externa.
 - Manifiestos PWA para instalar el control o el visor como app.
 - **Cuentas de usuario**: registro e inicio de sesion; cada usuario tiene sus propias listas.
+- **Asistente IA**: columna de chat que busca videos en YouTube y arma listas en tu cuenta (botón *Asistente IA*, o pestaña *IA* en el móvil). Usa OpenRouter; pon `OPENROUTER_API_KEY` en `config.php`.
 - **Varios players por usuario**: cada pantalla (TV Sala, Cuarto...) tiene su propio enlace de visor y se elige desde el panel cual controlar.
 
 ## Demos
@@ -43,6 +44,8 @@ El proyecto separa la experiencia en dos pantallas:
 |-- index2.html             # Panel de control (vista movil / PWA)
 |-- login.html              # Registro e inicio de sesion
 |-- account.js              # Sesion del usuario y selector de players en el panel
+|-- ai-assistant.js         # Columna del asistente IA (chat)
+|-- ai.php                  # Backend del asistente IA (OpenRouter + busqueda YouTube)
 |-- config.sample.php       # Plantilla de credenciales MySQL (copiar a config.php)
 |-- player.html             # Visor remoto fullscreen
 |-- player_web.html         # Variante web del visor
